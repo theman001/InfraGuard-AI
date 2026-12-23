@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% block title %}자문 생성{% endblock %}
+{% block content %}
+<header class="page"><h1>자문 생성</h1></header>
+{% if job.running %}
+<div class="card narrow">
+  <h2>만드는 중입니다</h2>
+  <p data-poll="/advice/job/status" role="status">{{ job.step }}</p>
+  <p class="muted">다른 화면으로 옮겨도 계속되며, 끝나면 자문 기록에 저장됩니다.</p>
+  <noscript><p><a href="/advice/job">새로고침</a></p></noscript>
+  <form method="post" action="/advice/job/cancel"><button class="btn danger" data-confirm="생성을 취소할까요? 이미 보낸 호출의 비용은 청구됩니다.">취소</button></form>
+</div>
+{% else %}
+<div class="alert error" role="alert">{{ job.error }}</div>
+<a class="btn" href="/advice">입력으로 돌아가기</a>
+{% endif %}
+{% endblock %}

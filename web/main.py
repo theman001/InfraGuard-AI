@@ -15,7 +15,7 @@ from starlette.exceptions import HTTPException
 
 from core.db import init_db
 from core.models import purge_expired_sessions
-from web import account, admin
+from web import account, admin, advisory
 from web.common import HERE, redirect, render
 
 logger = logging.getLogger(__name__)
@@ -91,4 +91,5 @@ def home():
 
 app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
 app.include_router(account.router)
+app.include_router(advisory.router)
 app.include_router(admin.router)

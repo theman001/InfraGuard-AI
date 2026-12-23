@@ -33,6 +33,9 @@ MESSAGES = {
     "key_deleted": ("ok", "API 키를 삭제했습니다."),
     "user_changed": ("ok", "계정을 변경했습니다."),
     "user_deleted": ("ok", "계정을 삭제했습니다."),
+    "advice_done": ("ok", "자문을 만들어 기록에 저장했습니다."),
+    "template_deleted": ("ok", "템플릿을 삭제했습니다."),
+    "report_deleted": ("ok", "기록을 삭제했습니다."),
 }
 
 # 마크다운은 자문 결론에만 쓴다. 원시 HTML·이미지는 그리지 않는다 (취소선도 없어 "1~3년"이 그대로 남는다).
@@ -49,13 +52,13 @@ _markdown.add_render_rule("link_open", _link_open)
 templates.env.filters["markdown"] = lambda text: Markup(_markdown.render(text or ""))
 
 
-def render(request: Request, name: str, status: int = 200, **context):
+def render(request: Request, template_file: str, status: int = 200, **context):
     user = getattr(request.state, "user", None)
     code = request.query_params.get("m", "")
     context.update(user=user, message=MESSAGES.get(code), clear_drafts=code in ("logged_out", "advice_done"))
     if user and user["role"] == "admin":
         context["pending_users"] = sum(u["status"] == "pending" for u in get_all_users())
-    return templates.TemplateResponse(request, name, context, status_code=status)
+    return templates.TemplateResponse(request, template_file, context, status_code=status)
 
 
 def redirect(url: str, message: str = "") -> RedirectResponse:

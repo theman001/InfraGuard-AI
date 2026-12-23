@@ -117,6 +117,7 @@ td.actions .btn { height: 28px; padding: 0 9px; font-size: 13px; }
 
 /* ── 본문 ── */
 .law-text { white-space: pre-wrap; }
+article.card + article.card { margin-top: 12px; }
 .md h1, .md h2, .md h3, .md h4 { font-size: 14px; margin: 12px 0 4px; }
 .md ul, .md ol { padding-left: 20px; margin: 0 0 8px; }
 .md table { margin-bottom: 8px; }

@@ -12,6 +12,7 @@ for (const field of document.querySelectorAll("[data-draft]")) {
   const key = `draft:${document.body.dataset.user}:${field.name}`;
   const saved = sessionStorage.getItem(key);
   if (saved !== null && !field.hasAttribute("data-filled")) field.value = saved;
+  if (field.tagName === "SELECT" && field.selectedIndex < 0) field.selectedIndex = 0; // 삭제된 템플릿
   field.addEventListener("input", () => sessionStorage.setItem(key, field.value));
 }
 

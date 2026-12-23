@@ -1,5 +1,5 @@
 """
-app/components/pdf_export.py — 법률 자문 보고서 PDF 생성
+core/pdf_export.py — 법률 자문 보고서 PDF 생성
 
 generate_report_pdf(report, result) → bytes
 
@@ -39,8 +39,8 @@ _FONT_CANDIDATES = [
     "/System/Library/Fonts/AppleGothic.ttf",
     "/Library/Fonts/AppleGothic.ttf",
     # 프로젝트 로컬 폰트 (fonts/ 폴더에 TTF 배치 시 최우선)
-    str(Path(__file__).parent.parent.parent / "fonts" / "NanumGothic.ttf"),
-    str(Path(__file__).parent.parent.parent / "fonts" / "malgun.ttf"),
+    str(Path(__file__).parent.parent / "fonts" / "NanumGothic.ttf"),
+    str(Path(__file__).parent.parent / "fonts" / "malgun.ttf"),
 ]
 
 _FONT_NAME  = "KoreanFont"

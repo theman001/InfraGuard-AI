@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block title %}{{ "템플릿 수정" if template_id else "새 템플릿" }}{% endblock %}
+{% block content %}
+<header class="page"><h1>{{ "템플릿 수정" if template_id else "새 템플릿" }}</h1></header>
+<form method="post" action="/templates{% if template_id %}/{{ template_id }}{% endif %}" class="card stack">
+  <label class="field">템플릿 이름 <input name="name" value="{{ name }}" maxlength="50" required></label>
+  <p class="muted">'사용'을 끈 항목은 자문에 전달하지 않습니다.</p>
+  <div class="grid-3">
+    {% for f in fields %}
+    <div class="item field">
+      <label for="f-{{ f.key }}">{{ f.label }}</label>
+      <select id="f-{{ f.key }}" name="{{ f.key }}">
+        {% for c in f.choices %}<option{% if c == f.value %} selected{% endif %}>{{ c }}</option>{% endfor %}
+      </select>
+      <label class="check"><input type="checkbox" name="use_{{ f.key }}"{% if f.enabled %} checked{% endif %}> <small>사용</small></label>
+    </div>
+    {% endfor %}
+  </div>
+  <div class="row"><a class="btn right" href="/advice">취소</a><button class="btn primary">저장</button></div>
+</form>
+{% if template_id %}
+<form method="post" action="/templates/{{ template_id }}/delete" class="row">
+  <button class="btn danger" name="scope" value="keep" data-confirm="템플릿만 삭제할까요? 이 템플릿으로 만든 기록은 남습니다.">템플릿 삭제</button>
+  <button class="btn danger" name="scope" value="all" data-confirm="템플릿과 이 템플릿으로 만든 자문 기록을 모두 삭제할까요?">기록까지 삭제</button>
+</form>
+{% endif %}
+{% endblock %}
