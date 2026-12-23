@@ -14,7 +14,7 @@ import time
 import types
 
 from test_critical import (  # noqa: I001 — 먼저 import해야 환경이 설정된다
-    ROOT, TMP, fresh_db, new_visitor, run_tests,
+    COOKIE, ROOT, TMP, fresh_db, run_tests, who,
 )
 from test_security import make_user, try_login
 
@@ -71,7 +71,7 @@ def test_law_collection_needs_a_configured_key():
 
 
 def test_no_personal_law_key_left_in_the_code():
-    hits = [str(p.relative_to(ROOT)) for folder in ("core", "app", "api", "test")
+    hits = [str(p.relative_to(ROOT)) for folder in ("core", "web", "api", "test")
             for p in (ROOT / folder).rglob("*.py")
             if "the" + "man" in p.read_text(encoding="utf-8")]
     assert not hits, f"하드코딩된 개인 키: {hits}"
@@ -84,7 +84,7 @@ def test_totp_secret_is_encrypted_at_rest():
     _, secret = make_user("alice")
     stored = raw("SELECT totp_secret FROM users WHERE username = 'alice'")[0][0]
     assert secret not in stored, "OTP 시크릿이 평문으로 저장됨"
-    assert try_login("alice", pyotp.TOTP(secret).now()).session_state["user"], "암호화 후 로그인 실패"
+    assert who(try_login("alice", pyotp.TOTP(secret).now())[0]), "암호화 후 로그인 실패"
 
 
 def test_existing_plaintext_secrets_are_encrypted_on_startup():
@@ -97,7 +97,7 @@ def test_existing_plaintext_secrets_are_encrypted_on_startup():
     init_db()  # 두 번 돌아도 이중 암호화하지 않는다
     stored = raw("SELECT totp_secret FROM users WHERE username = 'old'")[0][0]
     assert secret not in stored, "기존 평문 시크릿이 그대로 남음"
-    assert try_login("old", pyotp.TOTP(secret).now()).session_state["user"], "마이그레이션 후 로그인 실패"
+    assert who(try_login("old", pyotp.TOTP(secret).now())[0]), "마이그레이션 후 로그인 실패"
 
 
 def _empty_secret_code() -> str:
@@ -116,16 +116,14 @@ def test_undecryptable_secret_does_not_open_the_account():
     foreign = Fernet(Fernet.generate_key()).encrypt(b"JBSWY3DPEHPK3PXP").decode()
     with get_conn() as conn:
         conn.execute("UPDATE users SET totp_secret = ? WHERE username = 'alice'", (foreign,))
-    at = try_login("alice", _empty_secret_code())
-    assert at.session_state["user"] is None, "빈 시크릿 코드로 로그인됨"
+    assert who(try_login("alice", _empty_secret_code())[0]) is None, "빈 시크릿 코드로 로그인됨"
 
 
 def test_session_token_is_stored_as_a_hash():
     fresh_db()
     from core import models
     _, secret = make_user("alice")
-    at = try_login("alice", pyotp.TOTP(secret).now())
-    token = at.session_state["_session_token"]
+    token = try_login("alice", pyotp.TOTP(secret).now())[0].cookies.get(COOKIE)
     stored = raw("SELECT token FROM sessions")[0][0]
     assert stored != token, "세션 토큰 원문이 DB에 저장됨"
     assert models.get_session_user(token), "원문 토큰으로 조회가 안 됨"

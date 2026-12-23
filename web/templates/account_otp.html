@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% from "otp.html" import qr_block, code_input %}
+{% block title %}OTP 등록{% endblock %}
+{% block content %}
+<header class="page"><h1>OTP {{ "다시 " if user.totp_enabled }}등록</h1></header>
+{% if not user.totp_enabled %}<div class="alert warn" role="status">OTP를 등록해야 다른 기능을 쓸 수 있습니다.</div>{% endif %}
+<div class="card narrow">
+  {{ qr_block(qr, secret) }}
+  <form method="post" action="/account/otp" class="stack">
+    <input type="hidden" name="state" value="{{ state }}">
+    {% if user.totp_enabled %}
+    {{ code_input("current", "현재 OTP 코드 (지금 쓰는 등록)", true) }}
+    <small class="muted">기기를 잃어버렸다면 관리자에게 OTP 초기화를 요청하세요.</small>
+    {% endif %}
+    {{ code_input("code", "새 QR의 코드") }}
+    <div class="row">
+      {% if user.totp_enabled %}<a class="btn" href="/account">취소</a>{% endif %}
+      <button class="btn primary">등록 완료</button>
+    </div>
+  </form>
+</div>
+{% endblock %}

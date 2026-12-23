@@ -6,6 +6,7 @@ test/test_critical.py — 치명 결함 회귀 검사 (REVIEW.md S1·S2·A1~A4)
 """
 
 import fnmatch
+import html
 import json
 import os
 import random
@@ -48,7 +49,10 @@ os.environ["PATH"] = _path
 import pyotp  # noqa: E402
 
 
-# ── 앱 헬퍼 ───────────────────────────────────────────────────────────────────
+# ── 화면 헬퍼 (브라우저 대역) ─────────────────────────────────────────────────
+
+COOKIE = "infraguard_session"
+
 
 def fresh_db() -> None:
     from core.db import DB_PATH, init_db
@@ -56,58 +60,83 @@ def fresh_db() -> None:
     init_db()
 
 
-def new_visitor():
-    from streamlit.testing.v1 import AppTest
-    import app.components.auth as authmod
-    authmod._read_cookie = lambda name: None  # 쿠키 없이 접속한 방문자
-    at = AppTest.from_file(str(ROOT / "app" / "main.py"), default_timeout=60)
-    at.run()
-    return at
+def new_visitor(origin: str | None = "http://testserver", **kwargs):
+    from fastapi.testclient import TestClient
+    from web.main import app
+    return TestClient(app, headers={"Origin": origin} if origin else {}, **kwargs)
 
 
-def admin_first_login(at, token: str | None = None) -> None:
-    at.text_input(key="login_username").input("admin").run()
-    if token is not None and any(t.key == "login_setup_token" for t in at.text_input):
-        at.text_input(key="login_setup_token").input(token)
-    at.button(key="btn_admin_first").click().run()
+def admin_first_login(v, token: str | None = None):
+    return v.post("/setup-admin", data={"setup_token": token or ""})
 
 
-def otp_login(at, username: str, secret: str) -> None:
-    at.text_input(key="login_username").input(username).run()
-    at.text_input(key="login_otp").input(pyotp.TOTP(secret).now())
-    at.button(key="btn_login").click().run()
+def otp_login(v, username: str, secret: str):
+    return v.post("/login", data={"username": username, "otp": pyotp.TOTP(secret).now()})
+
+
+def who(v) -> str | None:
+    """이 방문자가 지금 로그인한 아이디. 로그인 화면으로 밀려나면 None."""
+    found = re.search(r'data-user="([^"]*)"', v.get("/account").text)
+    return html.unescape(found.group(1)) if found else None
+
+
+def alerts(page, kind: str = "error") -> list[str]:
+    found = re.findall(rf'<div class="alert {kind}"[^>]*>(.*?)</div>', page.text, re.S)
+    return [" ".join(html.unescape(re.sub(r"<[^>]+>", " ", m)).split()) for m in found]
+
+
+def field(page, name: str) -> str:
+    """폼에 담긴 hidden 값. 없으면 빈 문자열."""
+    found = re.search(rf'name="{name}" value="([^"]*)"', page.text)
+    return html.unescape(found.group(1)) if found else ""
+
+
+def shown_secret(page) -> str:
+    return re.search(r"<code data-secret>([A-Z2-7]+)</code>", page.text).group(1)
+
+
+def enrol_otp(v, page, action: str, current: str | None = None) -> str:
+    """QR 화면에서 새 코드를 입력해 제출하고 새 시크릿을 반환한다."""
+    secret = shown_secret(page)
+    data = {"state": field(page, "state"), "code": pyotp.TOTP(secret).now()}
+    if current is not None:
+        data["current"] = current
+    v.post(action, data=data)
+    return secret
 
 
 # ── S1: admin 최초 로그인 ─────────────────────────────────────────────────────
 
 def test_admin_first_login_requires_setup_token():
     fresh_db()
-    at = new_visitor()
-    admin_first_login(at)
-    assert at.session_state["user"] is None, "설정 토큰 없이 admin 로그인이 됨"
-    at = new_visitor()
-    admin_first_login(at, "wrong-token")
-    assert at.session_state["user"] is None, "틀린 토큰으로 로그인이 됨"
+    v = new_visitor()
+    admin_first_login(v)
+    assert who(v) is None, "설정 토큰 없이 admin 로그인이 됨"
+    v = new_visitor()
+    admin_first_login(v, "wrong-token")
+    assert who(v) is None, "틀린 토큰으로 로그인이 됨"
     from core.auth import admin_setup_token
-    at = new_visitor()
-    admin_first_login(at, admin_setup_token())
-    assert at.session_state["user"]["username"] == "admin"
+    v = new_visitor()
+    admin_first_login(v, admin_setup_token())
+    assert who(v) == "admin"
 
 
 def test_admin_without_otp_can_only_register_otp():
     fresh_db()
     from core import auth, models
+    from core.rag import sync
     other = models.create_user("other", pyotp.random_base32())
-    at = new_visitor()
-    admin_first_login(at, getattr(auth, "admin_setup_token", lambda: "")())
-    keys = {b.key for b in at.button if b.key}
-    assert "btn_otp_register" in keys
-    assert not keys & {f"role_{other['id']}", "btn_rag_reset"}, "OTP 등록 전에 관리 기능이 노출됨"
+    v = new_visitor()
+    admin_first_login(v, auth.admin_setup_token())
+    page = v.get("/admin/users")
+    assert page.url.path == "/account/otp", "OTP 등록 전에 관리 화면이 열림"
+    v.post(f"/admin/users/{other['id']}/role", data={"role": "admin"})
+    v.post("/admin/rag/sync", data={"mode": "rebuild"})
+    assert models.get_user_by_username("other")["role"] == "user", "OTP 등록 전에 관리 기능이 실행됨"
+    assert not sync.job_status()["running"]
 
-    at.button(key="btn_otp_register").click().run()
-    at.text_input(key="admin_otp_input").input(pyotp.TOTP(at.session_state["admin_otp_secret"]).now())
-    at.button(key="btn_admin_otp_done").click().run()
-    assert f"role_{other['id']}" in {b.key for b in at.button if b.key}, "OTP 등록 후에도 관리 기능이 안 보임"
+    enrol_otp(v, page, "/account/otp")
+    assert f"/admin/users/{other['id']}/role" in v.get("/admin/users").text, "OTP 등록 후에도 관리 기능이 안 보임"
 
 
 def test_sessions_of_admin_without_otp_are_revoked_on_start():
@@ -126,30 +155,24 @@ def test_sessions_of_admin_without_otp_are_revoked_on_start():
 def test_signup_waits_for_admin_approval():
     fresh_db()
     from core import models
-    at = new_visitor()
-    at.text_input(key="reg_username").input("newbie")
-    at.button(key="btn_reg_next").click().run()
-    secret = at.session_state["register_secret"]
-    at.text_input(key="reg_otp").input(pyotp.TOTP(secret).now())
-    at.button(key="btn_reg_done").click().run()
+    v = new_visitor()
+    secret = enrol_otp(v, v.post("/signup", data={"username": "newbie"}), "/signup/confirm")
     user = models.get_user_by_username("newbie")
     assert user["status"] == "pending", f"가입 즉시 {user['status']}"
 
-    at = new_visitor()
-    otp_login(at, "newbie", secret)
-    assert at.session_state["user"] is None, "승인 전에 로그인됨"
+    v = new_visitor()
+    otp_login(v, "newbie", secret)
+    assert who(v) is None, "승인 전에 로그인됨"
 
     admin_secret = pyotp.random_base32()
     models.update_user_totp("admin", admin_secret, 1)
-    at = new_visitor()
-    otp_login(at, "admin", admin_secret)
-    at.session_state["page"] = "admin"
-    at.run()
-    at.button(key=f"activate_{user['id']}").click().run()
+    v = new_visitor()
+    otp_login(v, "admin", admin_secret)
+    v.post(f"/admin/users/{user['id']}/status", data={"status": "active"})
 
-    at = new_visitor()
-    otp_login(at, "newbie", secret)
-    assert at.session_state["user"]["username"] == "newbie"
+    v = new_visitor()
+    otp_login(v, "newbie", secret)
+    assert who(v) == "newbie"
 
 
 # ── A1: Docker 빌드 컨텍스트 ──────────────────────────────────────────────────

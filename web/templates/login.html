@@ -1,0 +1,18 @@
+{% extends "auth.html" %}
+{% from "otp.html" import code_input %}
+{% block title %}로그인{% endblock %}
+{% block auth %}
+{% if setup %}
+<form method="post" action="/setup-admin" class="stack boxed">
+  <strong>관리자 최초 설정</strong>
+  <p class="muted">admin의 OTP가 아직 없습니다. 서버 로그(또는 <code>ADMIN_SETUP_TOKEN</code>)의 설정 토큰을 넣으세요.</p>
+  <label class="field">설정 토큰 <input type="password" name="setup_token" autocomplete="off" required></label>
+  <button class="btn">관리자로 시작</button>
+</form>
+{% endif %}
+<form method="post" action="/login" class="stack">
+  <label class="field">아이디 <input name="username" value="{{ username }}" autocomplete="username" required autofocus></label>
+  {{ code_input("otp", "OTP 코드") }}
+  <button class="btn primary block">로그인</button>
+</form>
+{% endblock %}

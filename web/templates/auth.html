@@ -1,0 +1,8 @@
+{% extends "base.html" %}
+{% block tabs %}
+<nav class="tabs" aria-label="로그인 방법">
+  {% for href, label in [("/login", "로그인"), ("/signup", "회원가입"), ("/reenrol", "OTP 재등록")] %}
+  <a href="{{ href }}"{% if request.url.path.startswith(href) %} aria-current="page"{% endif %}>{{ label }}</a>
+  {% endfor %}
+</nav>
+{% endblock %}
