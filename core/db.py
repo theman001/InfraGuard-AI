@@ -3,7 +3,7 @@ core/db.py — SQLite 연결 및 테이블 초기화
 
 - DB 파일: db/app.db
 - 앱 시작 시 init_db() 한 번 호출 → 테이블 없으면 생성
-- law_registry는 laws_registry.json 시드 데이터로 최초 1회 삽입
+- law_registry는 laws_registry.json 시드 데이터로 최초 1회 삽입 (RAG '다시 만들기'가 이 값으로 초기화)
 """
 
 import json
@@ -61,6 +61,7 @@ def _create_tables(conn: sqlite3.Connection) -> None:
             category            TEXT,
             sector              TEXT,
             cert                TEXT,
+            articles            TEXT,
             is_active           INTEGER NOT NULL DEFAULT 1,
             last_effective_date TEXT,
             created_at          TEXT    NOT NULL DEFAULT (datetime('now','localtime')),
@@ -119,6 +120,8 @@ def _create_tables(conn: sqlite3.Connection) -> None:
     conn.execute("BEGIN IMMEDIATE")  # 두 프로세스가 동시에 떠도 마이그레이션·시드가 겹치지 않게
     # 기존 DB 마이그레이션 — 컬럼 없으면 추가 (idempotent)
     _migrate_users_api_keys(conn)
+    if "articles" not in {row[1] for row in conn.execute("PRAGMA table_info(law_registry)")}:
+        conn.execute("ALTER TABLE law_registry ADD COLUMN articles TEXT")
 
 
 def _migrate_users_api_keys(conn: sqlite3.Connection) -> None:
@@ -148,6 +151,14 @@ def _migrate_data(conn: sqlite3.Connection) -> None:
     conn.execute("UPDATE reports SET template_id = NULL WHERE template_id NOT IN (SELECT id FROM templates)")
 
 
+def reset_law_registry() -> int:
+    """법령 목록을 기본값으로 되돌린다 (관리 화면에서 추가·수정한 항목은 사라진다). 반환값: 법령 수."""
+    with get_conn() as conn:
+        conn.execute("DELETE FROM law_registry")
+        _seed_law_registry(conn)  # 시드를 못 읽으면 삭제도 함께 취소된다
+        return conn.execute("SELECT COUNT(*) FROM law_registry").fetchone()[0]
+
+
 def _seed_law_registry(conn: sqlite3.Connection) -> None:
     """DB에 law_registry 데이터가 없을 때만 JSON 시드 삽입"""
     count = conn.execute("SELECT COUNT(*) FROM law_registry").fetchone()[0]
@@ -159,9 +170,9 @@ def _seed_law_registry(conn: sqlite3.Connection) -> None:
 
     conn.executemany(
         """
-        INSERT INTO law_registry (law_name, mst_id, law_type, category, sector, cert)
-        VALUES (:law_name, :mst_id, :law_type, :category, :sector, :cert)
+        INSERT INTO law_registry (law_name, mst_id, law_type, category, sector, cert, articles)
+        VALUES (:law_name, :mst_id, :law_type, :category, :sector, :cert, :articles)
         """,
-        laws,
+        [{**law, "articles": ",".join(law.get("articles", [])) or None} for law in laws],
     )
     print(f"[db] law_registry 시드 데이터 {len(laws)}건 삽입 완료")

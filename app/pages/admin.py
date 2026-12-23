@@ -511,7 +511,7 @@ def _render_rag() -> None:
     with col3:
         st.markdown('<div class="rag-action-card">', unsafe_allow_html=True)
         st.markdown("**전체 다시 만들기**")
-        st.caption("모든 조문을 다시 임베딩 (모델·분할 방식이 바뀐 뒤)")
+        st.caption("법령 목록을 기본값으로 되돌리고 전부 새로 받기")
         if st.button("다시 만들기", key="btn_rag_reset", use_container_width=True):
             st.session_state["rag_confirm"] = "reset"
         st.markdown('</div>', unsafe_allow_html=True)
@@ -524,7 +524,8 @@ def _render_rag() -> None:
         warn_msg = (
             f"**{label}**을 시작합니다. 법령 수에 따라 수 분 이상 소요될 수 있습니다."
             if mode != "reset"
-            else "**모든 법령을 새로 받아 전부 다시 임베딩합니다.** 수집에 실패한 법령은 기존 데이터가 남습니다."
+            else "**법령 목록을 기본값으로 되돌리고 전부 새로 받습니다.** 관리 화면에서 추가·수정한 법령은 사라지고, "
+                 "기본값에 없는 법령의 조문은 삭제됩니다. 수집에 실패한 법령은 기존 조문이 남습니다."
         )
         st.warning(warn_msg)
         c1, c2, _ = st.columns([1, 1, 4])

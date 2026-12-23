@@ -31,6 +31,7 @@ class LawEntry:
     last_effective_date: Optional[str]
     created_at: str
     updated_at: str
+    articles: Optional[str] = None  # 수집할 조문번호 ("19,21의2"). 없으면 전체
 
 
 @dataclass

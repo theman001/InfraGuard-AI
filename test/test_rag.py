@@ -5,10 +5,14 @@ test_critical.py의 환경(임시 DB·Chroma)을 그대로 쓴다. 법령 API와
 실행: python -B test/test_rag.py
 """
 
+import json
 import os
+import tempfile
 import threading
 import time
 import types
+from contextlib import contextmanager
+from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from test_critical import (  # noqa: I001 — 먼저 import해야 환경이 설정된다
@@ -54,8 +58,9 @@ def articles() -> int:
     return cs.get_collection_count()
 
 
-def fake_law_api(date: str = "20260101", fail: bool = False, gate: threading.Event | None = None) -> list[str]:
-    """법령 API 대역. MST=X → 법령ID X, 본문은 조문 1개. 요청 URL 목록을 반환."""
+def fake_law_api(date: str = "20260101", fail: bool = False, gate: threading.Event | None = None,
+                 numbers: tuple[str, ...] = ("1",)) -> list[str]:
+    """법령 API 대역. MST=X → 법령ID X, 본문은 numbers 번호의 조문. 요청 URL 목록을 반환."""
     urls = []
 
     def get(url, timeout):
@@ -66,9 +71,11 @@ def fake_law_api(date: str = "20260101", fail: bool = False, gate: threading.Eve
             raise collector.requests.ConnectionError(f"법령 API 접속 실패: {url}")
         query = parse_qs(urlsplit(url).query)
         law_id = query.get("MST", query.get("ID"))[0]
+        units = "".join(
+            f"<조문단위 조문키='000{n}001'><조문번호>{n}</조문번호><조문여부>조문</조문여부>"
+            f"<조문내용>제{n}조 법령 {law_id}의 본문</조문내용></조문단위>" for n in numbers)
         body = (f"<법령><기본정보><법령ID>{law_id}</법령ID><시행일자>{date}</시행일자></기본정보>"
-                "<조문><조문단위 조문키='0001001'><조문번호>1</조문번호><조문여부>조문</조문여부>"
-                f"<조문내용>제1조 법령 {law_id}의 본문</조문내용></조문단위></조문></법령>")
+                f"<조문>{units}</조문></법령>")
         return types.SimpleNamespace(content=body.encode(), raise_for_status=lambda: None)
 
     collector.requests.get = get
@@ -201,26 +208,98 @@ def _run_reset(at) -> dict:
     return wait_for_sync()
 
 
+@contextmanager
+def defaults(*laws: tuple[str, dict]):
+    """기본값 법령 목록을 시험용 (MST, 추가 항목) 목록으로 바꾼다."""
+    from core import db
+    rows = [{"law_name": "시험법", "mst_id": mst, "law_type": "법률", "category": "공통",
+             "sector": None, "cert": None, **extra} for mst, extra in laws]
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / "laws.json"
+        path.write_text(json.dumps(rows), encoding="utf-8")
+        saved, db.SEED_PATH = db.SEED_PATH, path
+        try:
+            yield
+        finally:
+            db.SEED_PATH = saved
+
+
+def registry() -> list[str]:
+    from core import models
+    return sorted(law.mst_id for law in models.get_all_laws())
+
+
+def test_rebuild_resets_the_law_list_to_the_defaults():
+    fresh()
+    only_law("999")  # 관리 화면에서 넣은 법령
+    cs.upsert_chunks([chunk("9", "예전 법령", mst="999")])
+    with defaults(("111", {}), ("222", {"articles": ["2"]})):
+        at = admin_page()
+        fake_law_api(numbers=("1", "2"))
+        status = _run_reset(at)
+    assert registry() == ["111", "222"], f"법령 목록이 기본값으로 바뀌지 않음: {registry()}"
+    got = sorted((r["mst_id"], r["article_no"]) for r in cs.search("본문", n_results=20))
+    assert got == [("111", "1"), ("111", "2"), ("222", "2")], got
+    assert not status["result"]["failed"], status
+
+
+def test_incremental_collection_keeps_the_admins_law_list():
+    fresh()
+    only_law("999")
+    fake_law_api()
+    from core.rag import sync
+    with defaults(("111", {})):
+        sync.sync_all()
+    assert registry() == ["999"], "증분 수집이 법령 목록을 바꿈"
+
+
 def test_failed_rebuild_keeps_the_existing_articles():
     fresh()
     only_law("111")
     cs.upsert_chunks([chunk("1", "기존 조문", mst="111")])
-    at = admin_page()
-    fake_law_api(fail=True)
-    status = _run_reset(at)
+    with defaults(("111", {})):
+        at = admin_page()
+        fake_law_api(fail=True)
+        status = _run_reset(at)
     assert articles() == 1, "수집에 실패했는데 기존 조문이 삭제됨"
     assert status["result"]["failed"], status
     assert "test-oc" not in str(status), "오류 문구에 법령 키가 노출됨"
 
 
-def test_rebuild_drops_laws_that_are_no_longer_registered():
+def test_a_law_whose_listed_articles_are_missing_keeps_the_old_ones():
     fresh()
     only_law("111")
-    cs.upsert_chunks([chunk("9", "지워진 법령", mst="999")])
-    at = admin_page()
-    fake_law_api()
-    _run_reset(at)
-    assert [r["mst_id"] for r in cs.search("본문")] == ["111"]
+    cs.upsert_chunks([chunk("1", "기존 조문", mst="111")])
+    with defaults(("111", {"articles": ["7"]})):
+        at = admin_page()
+        fake_law_api()
+        status = _run_reset(at)
+    assert articles() == 1, "남길 조문 번호가 안 맞아 법령이 비워짐"
+    assert status["result"]["failed"], status
+
+
+def test_database_from_the_previous_version_gains_the_article_column():
+    fresh()
+    from core import db, models
+    with db.get_conn() as conn:
+        conn.execute("DROP TABLE law_registry")
+        conn.execute("""CREATE TABLE law_registry (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, law_name TEXT NOT NULL, mst_id TEXT NOT NULL UNIQUE,
+            law_type TEXT, category TEXT, sector TEXT, cert TEXT, is_active INTEGER NOT NULL DEFAULT 1,
+            last_effective_date TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')))""")
+        conn.execute("INSERT INTO law_registry (law_name, mst_id) VALUES ('옛 법', '111')")
+    db.init_schema()
+    assert [(law.mst_id, law.articles) for law in models.get_all_laws()] == [("111", None)]
+
+
+def test_default_list_keeps_decrees_searchable_for_every_sector():
+    from core import db
+    laws = json.loads(db.SEED_PATH.read_text(encoding="utf-8"))
+    msts = [law["mst_id"] for law in laws]
+    assert len(msts) == len(set(msts)), "MST 중복"
+    decrees = [law for law in laws if law["law_type"] == "대통령령"]
+    assert decrees and all(law["category"] == "공통" for law in decrees), "업종 필터를 걸면 시행령이 빠짐"
 
 
 def test_collection_does_not_block_the_page():

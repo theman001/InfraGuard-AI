@@ -124,7 +124,7 @@ docker compose up -d
 이전 버전에서 올라올 때:
 
 - `.env`에 `ENCRYPTION_KEY`가 없으면 시작하지 않습니다. 월간 자동 수집에는 `LAW_OC_ID`가 필요합니다. 관리자의 마이페이지 키는 화면에서 직접 수집할 때만 씁니다.
-- 관리자 패널 → RAG 데이터 → **다시 만들기**를 한 번 실행하세요 (가지조문 번호와 긴 조문 검색이 반영됩니다).
+- 관리자 패널 → RAG 데이터 → **다시 만들기**를 한 번 실행하세요. 법령 목록이 [기본값](data/laws_registry.json)으로 되돌아가고 전부 새로 받습니다(관리 화면에서 추가·수정한 법령은 사라집니다).
 - 판례 검색에 `korean-law-mcp` 서비스와 `MCP_URL`이 필요합니다. compose를 따로 관리한다면 [docker-compose.yml](docker-compose.yml)을 참고해 추가하세요.
 - git URL로 빌드하면(OMV 등) `up`만으로는 다시 빌드하지 않습니다. `docker compose build --pull`(OMV의 **Pull and Build**) 뒤에 `up`을 실행하세요.
 - `/policy` 요청에는 `X-API-Key` 헤더가 필요합니다(n8n 설정 확인).

@@ -7,6 +7,7 @@ core/rag/sync.py — 법령 수집 (스케줄러·CLI·관리자 화면 공용)
 import logging
 import threading
 
+from core.db import reset_law_registry
 from core.models import get_all_laws, update_effective_date
 from core.rag.chunker import parse_chunks
 from core.rag.collector import fetch_law_xml, get_law_name_from_xml
@@ -23,7 +24,7 @@ def sync_all(*, mst_id: str | None = None, force: bool = False, rebuild: bool = 
     Args:
         mst_id:  지정하면 그 법령만
         force:   시행일이 같아도 다시 받아 비교
-        rebuild: 내용이 같아도 전부 다시 임베딩 (force 포함)
+        rebuild: 법령 목록을 기본값으로 되돌리고, 내용이 같아도 전부 다시 임베딩 (force 포함)
         oc_id:   법령 API 키. 없으면 LAW_OC_ID
         log:     진행 문구를 받는 함수
 
@@ -32,6 +33,8 @@ def sync_all(*, mst_id: str | None = None, force: bool = False, rebuild: bool = 
     """
     from core.rag import chroma_store as store
 
+    if rebuild and mst_id is None:
+        log(f"법령 목록을 기본값 {reset_law_registry()}건으로 초기화")
     laws = get_all_laws(active_only=True)
     targets = [law for law in laws if mst_id is None or law.mst_id == mst_id]
     result = {"updated": [], "skipped": [], "failed": []}
@@ -52,6 +55,11 @@ def sync_all(*, mst_id: str | None = None, force: bool = False, rebuild: bool = 
                 law_type=entry.law_type or "", effective_date=effective_date,
                 category=entry.category, sector=entry.sector, cert=entry.cert,
             )
+            if entry.articles:  # 일부 조문만 남기는 법령
+                keep = set(entry.articles.split(","))
+                chunks = [c for c in chunks if c.article_no in keep]
+                if not chunks:
+                    raise ValueError("남길 조문 번호를 찾지 못했습니다")
             r = store.sync_law_chunks(entry.mst_id, chunks, rebuild=rebuild)
             update_effective_date(entry.mst_id, effective_date)
             log(f"  → 추가 {r['inserted']} / 수정 {r['updated']} / 삭제 {r['deleted']} / "
