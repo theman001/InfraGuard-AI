@@ -49,6 +49,8 @@ jobs:
           curl -fsS --retry 20 --retry-delay 3 --retry-all-errors \
             -H 'X-API-Key: ci-only-key' -H 'Content-Type: application/json' \
             -d '{"query":"개인정보"}' http://127.0.0.1:8090/api/policy/search
+          curl -fsS http://127.0.0.1:8501/login > /dev/null
+          docker compose exec -T infra-guard curl -fsS http://localhost:8501/_stcore/health
           docker compose exec -T infra-guard python -c '
           import socket, time
           for _ in range(30):

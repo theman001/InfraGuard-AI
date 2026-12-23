@@ -1,0 +1,50 @@
+{% extends "base.html" %}
+{% block title %}새 자문{% endblock %}
+{% block content %}
+<header class="page"><h1>새 자문</h1></header>
+{% if not has_key %}
+<div class="alert warn" role="status">Claude API 키가 없어 자문을 만들 수 없습니다. <a href="/account">내 계정에서 등록</a></div>
+{% endif %}
+{% if running %}
+<div class="alert info" role="status">자문을 만들고 있습니다. <a href="/advice/job">진행 상황 보기</a></div>
+{% endif %}
+<div class="split">
+  <section class="card" aria-label="회사 컨텍스트">
+    <h2>회사 컨텍스트</h2>
+    <label class="field">템플릿
+      <select name="template_id" form="advice" data-draft data-template-picker{% if fixed %} data-filled{% endif %}>
+        <option value="">사용 안 함</option>
+        {% for t in my_templates %}
+        <option value="{{ t.id }}"{% if selected == t.id|string %} selected{% endif %}>{{ t.template_name }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    {% for t in my_templates %}
+    <div data-template="{{ t.id }}" hidden>
+      <div class="tags row">{% for tag in t.tags %}<span class="badge">{{ tag }}</span>{% endfor %}</div>
+    </div>
+    {% endfor %}
+    <p class="row">
+      {% for t in my_templates %}<a class="btn" href="/templates/{{ t.id }}/edit" data-template="{{ t.id }}" hidden>수정</a>{% endfor %}
+      <a class="btn" href="/templates/new">새 템플릿</a>
+    </p>
+  </section>
+  <form id="advice" method="post" action="/advice" class="card stack">
+    <label class="field">현재 상황 <small class="muted">선택</small>
+      <textarea name="env_context" rows="4" maxlength="10000" data-draft{% if fixed %} data-filled{% endif %} placeholder="예) 사무실에 CCTV 8대를 새로 설치할 예정. 직원·방문자 출입 관리 목적.">{{ env }}</textarea>
+    </label>
+    <label class="field">자문 요청
+      <textarea name="user_query" rows="7" maxlength="10000" required data-draft{% if fixed %} data-filled{% endif %} placeholder="예) CCTV 설치 시 개인정보 처리방침 고지 의무와 직원 동의 절차는?">{{ query }}</textarea>
+    </label>
+    <label class="check">
+      <input type="checkbox" name="history"{% if history %} checked{% endif %}>
+      <span>과거 자문을 판단에 반영
+        <br><small class="muted">꺼도 비슷한 기록을 고르기 위해 최근 요약 20건은 함께 전송됩니다.</small></span>
+    </label>
+    <div class="row">
+      <small class="muted">보통 30초~2분. 다른 화면으로 옮겨도 계속 만들고 자동으로 저장합니다.</small>
+      <button class="btn primary right"{% if not has_key or running %} disabled{% endif %}>자문 요청</button>
+    </div>
+  </form>
+</div>
+{% endblock %}

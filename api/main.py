@@ -7,7 +7,6 @@ LLM 호출 없음. 모든 요청에 X-API-Key 헤더(POLICY_API_KEY) 필요, 키
 
 import os
 import secrets
-from contextlib import asynccontextmanager
 from typing import Optional
 
 from fastapi import FastAPI, Request
@@ -16,20 +15,8 @@ from pydantic import BaseModel, Field
 
 from core.rag.chroma_store import search
 
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-    """Docker에서는 늘 떠 있는 이 프로세스가 월간 수집을 맡는다 (웹 접속을 기다리지 않게)."""
-    if os.environ.get("SCHEDULER_IN_API") == "1":
-        from core.db import init_schema
-        from core.rag.scheduler import start_scheduler
-        init_schema()
-        start_scheduler()
-    yield
-
-
 # 문서 화면과 스키마는 열지 않는다
-app = FastAPI(title="InfraGuard Policy API", docs_url=None, redoc_url=None, openapi_url=None,
-              lifespan=lifespan)
+app = FastAPI(title="InfraGuard Policy API", docs_url=None, redoc_url=None, openapi_url=None)
 
 
 @app.middleware("http")

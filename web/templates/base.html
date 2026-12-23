@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}InfraGuard{% endblock %} · InfraGuard</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/static/app.css">
+  <script src="/static/app.js" defer></script>
+</head>
+<body{% if user %} data-user="{{ user.username }}"{% endif %}{% if clear_drafts %} data-clear-drafts{% endif %}>
+{% macro flash() %}
+  {% if message %}<div class="alert {{ message[0] }}" role="status">{{ message[1] }}</div>{% endif %}
+  {% if error %}<div class="alert error" role="alert">{{ error }}</div>{% endif %}
+{% endmacro %}
+{% if user %}
+  {% macro link(href, label) %}
+    <a href="{{ href }}"{% if request.url.path == href or request.url.path.startswith(href + "/") %} aria-current="page"{% endif %}>{{ label }}{% if caller %}{{ caller() }}{% endif %}</a>
+  {% endmacro %}
+  <div class="shell">
+    <aside class="side">
+      <a class="brand" href="/advice">InfraGuard</a>
+      {% if not (user.role == "admin" and not user.totp_enabled) %}
+      <nav aria-label="주 메뉴">
+        {{ link("/advice", "새 자문") }}
+        {{ link("/reports", "자문 기록") }}
+        {{ link("/search", "법령 검색") }}
+        {{ link("/account", "내 계정") }}
+        {% if user.role == "admin" %}
+        <span class="nav-title">관리</span>
+        <a href="/admin/users"{% if request.url.path.startswith("/admin/users") %} aria-current="page"{% endif %}>계정{% if pending_users %} <span class="badge warn" title="승인 대기">{{ pending_users }}</span>{% endif %}</a>
+        {{ link("/admin/laws", "법령 목록") }}
+        {{ link("/admin/rag", "법령 수집") }}
+        {% endif %}
+      </nav>
+      {% endif %}
+      <div class="who">
+        <strong>{{ user.username }}</strong>
+        <span class="muted">{{ "관리자" if user.role == "admin" else "사용자" }}</span>
+        <form method="post" action="/logout"><button class="btn">로그아웃</button></form>
+      </div>
+    </aside>
+    <main class="content">
+      {{ flash() }}
+      {% block content %}{% endblock %}
+    </main>
+  </div>
+{% else %}
+  <main class="auth">
+    <h1>InfraGuard</h1>
+    <p class="muted">한국 법령 검색·자문</p>
+    <div class="card">
+      {% block tabs %}{% endblock %}
+      {{ flash() }}
+      {% block auth %}{% endblock %}
+    </div>
+  </main>
+{% endif %}
+</body>
+</html>

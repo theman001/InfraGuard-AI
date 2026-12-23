@@ -6,18 +6,19 @@ test_critical.py의 환경(임시 DB·Chroma, 임베딩 대역)을 그대로 쓴
 """
 
 import json
+import re
 import sys
 import threading
 import time
 import types
+from contextlib import contextmanager
+from pathlib import Path
 
 from test_critical import (  # noqa: I001 — 먼저 import해야 환경이 설정된다
-    fresh_db, new_visitor, otp_login, run_tests, tool_executor,
+    TMP, alerts, field, fresh_db, run_tests, tool_executor,
 )
-from test_rag import admin_page, chunk, cs, fresh, only_law
-from test_security import make_user
-
-import pyotp
+from test_rag import chunk, cs, fresh
+from test_security import signed_in
 
 from core.advisor import claude_client as cc
 
@@ -66,15 +67,6 @@ def advise(replies: list, tool=lambda *a, **k: "결과", **kwargs):
         return cc.generate_advisory(claude_api_key="k", **args), requests, client_kwargs
     finally:
         cc.anthropic.Anthropic, cc.execute_tool = real
-
-
-def logged_in(page: str):
-    user, secret = make_user("alice")
-    at = new_visitor()
-    otp_login(at, "alice", secret)
-    at.session_state["page"] = page
-    at.run()
-    return user, at
 
 
 def save_report(user_id: int, summary: str, gray: bool = False) -> dict:
@@ -144,16 +136,64 @@ def test_missing_token_counts_do_not_break_the_answer():
     assert advise([reply])[0]["summary"] == "요약"
 
 
+# ── 화면 검사 헬퍼 ────────────────────────────────────────────────────────────
+
+@contextmanager
+def advisor(fake):
+    """백그라운드 작업이 부르는 generate_advisory를 대역으로 바꾼다."""
+    from core import jobs
+    real, jobs.generate_advisory = jobs.generate_advisory, fake
+    try:
+        yield
+    finally:
+        jobs.generate_advisory = real
+
+
+def wait_job(user_id: int) -> dict:
+    from core import jobs
+    for _ in range(300):
+        state = jobs.status(user_id)
+        if not state or not state["running"]:
+            return state
+        time.sleep(0.02)
+    raise AssertionError("자문 작업이 끝나지 않음")
+
+
+def with_key(name: str = "alice"):
+    from core import models
+    user, v = signed_in(name)
+    models.update_user_api_keys(user["id"], llm_api_key="sk-test")
+    return user, v
+
+
+def ask(v, query: str = "질문", **extra):
+    return v.post("/advice", data={"user_query": query, "env_context": "", "template_id": "", **extra})
+
+
+def template(user_id: int, name: str = "본사", sector: str = "IT/소프트웨어") -> dict:
+    from core import models
+    return models.create_template(user_id, name, json.dumps(
+        {"sector": {"value": sector, "enabled": True}, "size": {"value": "대기업", "enabled": False}}))
+
+
+def reports_of(user_id: int) -> list[dict]:
+    from core import models
+    return models.get_reports_by_user(user_id)
+
+
 # ── A4: 검색 실패 알림 ────────────────────────────────────────────────────────
 
 def test_failed_searches_are_shown_to_the_user():
     result, *_ = advise([used("search_decisions"), said(answer())], tool=lambda *a, **k: "[ERROR] down")
     assert result.get("failed_searches") == ["판례"], result.get("failed_searches")
     fresh_db()
-    _, at = logged_in("dashboard")
-    at.session_state["advisor_result"] = result
-    at.run()
-    assert any("판례 검색에 실패" in w.value for w in at.warning), [w.value for w in at.warning]
+    user, v = with_key()
+    with advisor(lambda **kw: result):
+        page = ask(v)
+        wait_job(user["id"])
+    page = v.get("/advice/job")
+    assert page.url.path == f"/reports/{reports_of(user['id'])[0]['id']}", "완료 후 보고서로 가지 않음"
+    assert any("판례 검색에 실패" in a for a in alerts(page, "warn")), alerts(page, "warn")
 
 
 # ── B1: 과거 이력 ─────────────────────────────────────────────────────────────
@@ -167,37 +207,90 @@ def test_history_context_keeps_the_newest_entries():
 
 def test_dashboard_sends_the_newest_reports():
     fresh_db()
-    from app.pages import dashboard
-    from core import models
-    user, at = logged_in("dashboard")
+    user, v = with_key()
     ids = [save_report(user["id"], f"r{i}")["id"] for i in range(105)]
-    models.update_user_api_keys(user["id"], llm_api_key="sk-test")
     seen = {}
 
     def fake(**kwargs):
         seen.update(kwargs)
         return json.loads(answer())
 
-    real, dashboard.generate_advisory = dashboard.generate_advisory, fake
-    try:
-        at.text_area(key="user_query_input").input("질문")
-        next(b for b in at.button if "자문 요청 시작" in b.label).click().run()
-    finally:
-        dashboard.generate_advisory = real
+    with advisor(fake):
+        ask(v, history="on")
+        wait_job(user["id"])
     sent = [h["id"] for h in seen["history_list"]]
     assert sent[0] == ids[-1] and ids[0] not in sent, f"최신 {sent[:2]}…"
+    assert seen["history_mode"] == "ON" and seen["claude_api_key"] == "sk-test"
 
 
 # ── B4: PDF ───────────────────────────────────────────────────────────────────
 
 def test_pdf_is_created_from_unbalanced_markdown():
-    from app.components.pdf_export import generate_report_pdf
+    from core.pdf_export import generate_report_pdf
     text = "**굵게 *겹침** 어긋남*"
     result = json.loads(answer(conclusion=text, gray_areas=[text], failed_searches=["판례"],
                                applicable_laws=[{"law_name": text, "article": "", "content": text}],
                                precedents=[{"case_no": text, "summary": text, "relevance": text}]))
     pdf = generate_report_pdf({"created_at": "2026-01-01", "prompt": text}, result)
     assert pdf.startswith(b"%PDF")
+
+
+def pdf_texts(items):
+    """PDF에 그리려는 글자들. 표는 (행 목록)으로 따로 담는다."""
+    texts, tables = [], []
+    for item in items:
+        if isinstance(item, list):
+            inner = pdf_texts(item)
+        elif hasattr(item, "_cellvalues"):
+            tables.append(item._cellvalues)
+            inner = pdf_texts([cell for row in item._cellvalues for cell in row])
+        else:
+            texts += [item.getPlainText()] if hasattr(item, "getPlainText") else []
+            continue
+        texts += inner[0]
+        tables += inner[1]
+    return texts, tables
+
+
+def test_pdf_has_the_company_context_and_real_tables():
+    from core import models, pdf_export
+    fresh_db()
+    user, v = signed_in()
+    log_lines = "| GET /a 200\n| GET /b 500"
+    result = answer(conclusion="| 대상 | 기간 |\n|---|:--:|\n| 일반 | 1년 |\n| 5만 명 이상 | **2년** |")
+    snapshot = json.dumps({"sector": {"value": "IT/소프트웨어", "enabled": True}})
+    rid = models.create_report(user["id"], None, snapshot, "s", log_lines, result)["id"]
+    story, real = [], pdf_export.SimpleDocTemplate.build
+    pdf_export.SimpleDocTemplate.build = lambda self, flowables, *a, **k: story.extend(flowables)
+    try:
+        assert v.get(f"/reports/{rid}/pdf").status_code == 200
+    finally:
+        pdf_export.SimpleDocTemplate.build = real
+    texts, tables = pdf_texts(story)
+    assert "업종: IT/소프트웨어" in "\n".join(texts), "회사 컨텍스트가 PDF에 없음"
+    assert any(len(t) == 3 and len(t[0]) == 2 for t in tables), "마크다운 표가 표로 그려지지 않음"
+    assert not any("---" in t for t in texts)
+    assert any("| GET /a 200" in t for t in texts), "표가 아닌 '|' 줄은 그대로 둔다"
+
+
+def test_pdf_bold_uses_the_bold_font_file():
+    import shutil
+    import reportlab
+    from reportlab.lib.styles import ParagraphStyle
+    from reportlab.platypus import Paragraph
+    from core import pdf_export
+    fonts = Path(reportlab.__file__).parent / "fonts"
+    regular = Path(TMP) / "NanumGothic.ttf"
+    shutil.copy(fonts / "Vera.ttf", regular)
+    shutil.copy(fonts / "VeraBd.ttf", Path(TMP) / "NanumGothicBold.ttf")
+    saved = pdf_export._FONT_CANDIDATES, pdf_export._FONT_NAME, pdf_export._REGISTERED
+    pdf_export._FONT_CANDIDATES, pdf_export._FONT_NAME, pdf_export._REGISTERED = [str(regular)], "BoldTest", False
+    try:
+        pdf_export._register()
+        frags = Paragraph("<b>x</b>", ParagraphStyle("t", fontName="BoldTest")).frags
+        assert frags[0].fontName == "BoldTest-Bold", frags[0].fontName
+    finally:
+        pdf_export._FONT_CANDIDATES, pdf_export._FONT_NAME, pdf_export._REGISTERED = saved
 
 
 # ── B5: MCP 응답 없음 ─────────────────────────────────────────────────────────
@@ -229,77 +322,6 @@ def test_every_template_field_has_a_korean_label():
     prompt = build_user_prompt({k: "값" for k in keys}, "", "q", [], "OFF")
     raw = [k for k in keys if f"{k}:" in prompt]
     assert not raw, f"영문 키가 그대로 전달됨: {raw}"
-
-
-def test_page_is_redrawn_once_when_a_watched_sync_finishes():
-    """조각만 다시 그리면 타이머가 계속 돌고 조문 수가 옛 값으로 남는다."""
-    from app.pages import admin
-    redraws = []
-    job = {"running": True, "label": "증분 수집", "log": [], "result": None, "error": None}
-
-    class Box:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *a):
-            return False
-
-    quiet = lambda *a, **k: None  # noqa: E731
-    fake = ns(session_state={}, rerun=lambda: redraws.append(1), info=quiet, success=quiet,
-              error=quiet, text=quiet, expander=lambda *a, **k: Box())
-    real = admin.st, admin.sync.job_status
-    admin.st, admin.sync.job_status = fake, lambda: dict(job)
-    try:
-        admin._sync_status()
-        assert not redraws, "진행 중인데 전체를 다시 그림"
-        job.update(running=False, result={"updated": [], "skipped": [], "failed": []})
-        admin._sync_status()
-        admin._sync_status()
-    finally:
-        admin.st, admin.sync.job_status = real
-    assert len(redraws) == 1, f"완료 후 전체 다시 그리기 {len(redraws)}번"
-
-
-def test_admin_can_reclassify_a_law():
-    fresh()
-    law_id = only_law("111")
-    cs.upsert_chunks([chunk("1", "본문", mst="111")])
-    at = admin_page()
-    at.button(key=f"edit_{law_id}").click().run()
-    at.selectbox(key=f"edit_category_{law_id}").select("업종별")
-    at.text_input(key=f"edit_target_{law_id}").input("제조")
-    next(b for b in at.button if b.label == "저장").click().run()
-    from core import models
-    law = models.get_law_by_id(law_id)
-    assert (law.category, law.sector) == ("업종별", "제조"), (law.category, law.sector)
-    assert cs.search("본문", sector="제조") and not cs.search("본문", sector="금융/핀테크"), \
-        "검색 색인의 분류가 그대로"
-
-
-def test_duplicate_mst_in_law_edit_is_reported():
-    fresh()
-    law_id = only_law("111")
-    from core import models
-    models.add_law("다른법", "222", "법률", "공통")
-    at = admin_page()
-    at.button(key=f"edit_{law_id}").click().run()
-    next(t for t in at.text_input if t.label == "MST ID").input("222")
-    next(b for b in at.button if b.label == "저장").click().run()
-    assert not at.exception and any("이미 등록된" in e.value for e in at.error), [e.value for e in at.error]
-
-
-def test_account_and_law_rows_with_the_same_id_do_not_clash():
-    """계정 ID와 법령 ID는 둘 다 1부터라 겹친다. 화면이 깨지거나 남의 삭제 확인창이 열리면 안 된다."""
-    fresh()
-    from core import models
-    alice, _ = make_user("alice")
-    assert models.get_law_by_id(alice["id"]), "전제: 계정과 같은 번호의 법령이 있어야 함"
-    at = admin_page()
-    assert not at.exception, [e.value[:80] for e in at.exception]
-    at.button(key=f"law_del_{alice['id']}").click().run()
-    at.run()  # 계정 목록이 먼저 그려지므로 겹친 상태는 다음 갱신에서 드러난다
-    assert any("ChromaDB" in w.value for w in at.warning), "법령 삭제 확인창이 안 열림"
-    assert not any("계정 및 연결된" in e.value for e in at.error), "계정 삭제 확인창이 함께 열림"
 
 
 # ── O2: 호출 비용 ─────────────────────────────────────────────────────────────
@@ -338,40 +360,253 @@ def test_requests_are_cached_and_retried_by_one_layer_only():
 
 # ── O5: 이력 목록 ─────────────────────────────────────────────────────────────
 
-def view_buttons(at) -> list[str]:
-    return [b.key for b in at.button if b.key and b.key.startswith("view_")]
+def listed(page) -> list[int]:
+    return [int(i) for i in re.findall(r'data-report="(\d+)"', page.text)]
 
 
 def test_history_list_is_paged_and_filtered_in_the_database():
     fresh_db()
-    user, at = logged_in("history")
+    user, v = signed_in()
     ids = [save_report(user["id"], f"보고서{i:02d}", gray=i < 3)["id"] for i in range(45)]
-    at.run()
-    assert len(view_buttons(at)) == 20, f"한 화면에 {len(view_buttons(at))}건"
-    at.number_input(key="hist_page").set_value(3).run()
-    assert sorted(view_buttons(at)) == sorted(f"view_{i}" for i in ids[:5]), "3쪽이 가장 오래된 5건이 아님"
-    at.checkbox(key="hist_gray").check().run()
-    assert sorted(view_buttons(at)) == sorted(f"view_{i}" for i in ids[:3]), "회색지대 필터"
-    at.checkbox(key="hist_gray").uncheck().run()
-    at.text_input(key="hist_kw").input("보고서07").run()
-    assert view_buttons(at) == [f"view_{ids[7]}"], "키워드 필터"
-    at.button(key=f"view_{ids[7]}").click().run()
-    assert any("법률 자문 보고서" in m.value for m in at.markdown), "상세 화면이 안 열림"
+    assert len(listed(v.get("/reports"))) == 20
+    assert sorted(listed(v.get("/reports?page=3"))) == ids[:5], "3쪽이 가장 오래된 5건이 아님"
+    assert sorted(listed(v.get("/reports?gray=1"))) == ids[:3], "회색지대 필터"
+    assert listed(v.get("/reports", params={"q": "보고서07"})) == [ids[7]], "키워드 필터"
+    assert listed(v.get("/reports?from=2999-01-01")) == [], "기간 필터"
+    assert len(listed(v.get("/reports?from=not-a-date&page=-3"))) == 20, "이상한 값에 화면이 깨짐"
+    assert "법률 자문 보고서" in v.get(f"/reports/{ids[7]}").text, "상세 화면이 안 열림"
 
 
 def test_similar_history_never_shows_another_users_report():
     fresh_db()
-    other, _ = make_user("mallory")
+    other, _ = signed_in("mallory")
     foreign = save_report(other["id"], "남의 보고서")["id"]
-    user, at = logged_in("dashboard")
+    user, v = signed_in()
     mine = save_report(user["id"], "내 보고서")["id"]
-    at.session_state["advisor_result"] = json.loads(answer(similar_history=[foreign, mine, mine]))  # 모델이 중복해 줄 수 있다
-    at.run()
-    assert not at.exception, [e.value[:80] for e in at.exception]
-    keys = {b.key for b in at.button if b.key}
-    assert f"sim_{mine}" in keys and f"sim_{foreign}" not in keys
-    at.button(key=f"sim_{mine}").click().run()
-    assert at.session_state["view_report_id"] == mine and at.session_state["page"] == "history"
+    from core import models
+    current = models.create_report(user["id"], None, None, "현재", "q",
+                                   answer(similar_history=[foreign, mine, mine]))["id"]
+    page = v.get(f"/reports/{current}").text
+    assert page.count(f'href="/reports/{mine}"') == 1 and f'href="/reports/{foreign}"' not in page
+    assert "남의 보고서" not in page
+
+
+# ── 새 화면: 작업·템플릿·보고서 ───────────────────────────────────────────────
+
+def test_report_is_saved_with_the_template_used_at_submit():
+    fresh_db()
+    from core import models
+    user, v = with_key()
+    used_template = template(user["id"])
+    seen = {}
+
+    def fake(**kwargs):
+        seen.update(kwargs)
+        models.delete_template(used_template["id"])  # 생성 중에 지워도 보고서는 남는다
+        return json.loads(answer(summary="요약1"))
+
+    with advisor(fake):
+        ask(v, "CCTV 설치", env_context="8대", template_id=used_template["id"])
+        state = wait_job(user["id"])
+    assert seen["template"] == {"sector": "IT/소프트웨어"}, seen["template"]
+    (report,) = reports_of(user["id"])
+    assert state["report_id"] == report["id"] and report["template_snapshot"] == used_template["items"]
+    assert report["prompt"] == "[현재 상황]\n8대\n\n[자문 요청]\nCCTV 설치"
+    page = v.get(f"/reports/{report['id']}").text
+    assert "IT/소프트웨어" in page and "8대" in page, "보고서에 당시 조건이 안 보임"
+    again = v.get(f"/advice?from={report['id']}").text
+    assert ">CCTV 설치</textarea>" in again and ">8대</textarea>" in again, "같은 조건으로 다시 요청할 수 없음"
+
+
+def test_one_job_at_a_time_and_cancel_saves_nothing():
+    fresh_db()
+    from core import jobs
+    user, v = with_key()
+    gate = threading.Event()
+
+    def slow(**kwargs):
+        kwargs["on_step"]("법령 검색: CCTV")
+        gate.wait(timeout=30)
+        kwargs["on_step"]("답변 작성 중")
+        return json.loads(answer())
+
+    with advisor(slow):
+        page = ask(v, "첫 요청")
+        assert page.url.path == "/advice/job"
+        for _ in range(200):
+            if v.get("/advice/job/status").json()["text"] == "법령 검색: CCTV":
+                break
+            time.sleep(0.02)
+        assert v.get("/advice/job/status").json() == {"running": True, "text": "법령 검색: CCTV"}
+        first = jobs.status(user["id"])
+        assert ask(v, "두 번째").url.path == "/advice/job" and jobs.status(user["id"])["save"] == first["save"]
+        v.post("/advice/job/cancel")
+        assert not v.get("/advice/job/status").json()["running"]
+        gate.set()
+        time.sleep(0.3)
+    assert reports_of(user["id"]) == [], "취소한 요청이 저장됨"
+    assert ">첫 요청</textarea>" in v.get("/advice").text, "취소하면 입력이 사라짐"
+
+
+def test_api_error_is_explained_and_input_is_kept():
+    fresh_db()
+    user, v = with_key()
+
+    def rejected(**kwargs):
+        raise cc.anthropic.AuthenticationError.__new__(cc.anthropic.AuthenticationError)
+
+    def broken(**kwargs):
+        raise KeyError("secret-internal-detail")
+
+    for fake, word in ((rejected, "키를 거부"), (broken, "서버 로그")):
+        with advisor(fake):
+            ask(v, "남아야 하는 질문")
+            wait_job(user["id"])
+        page = v.get("/advice/job")
+        assert word in alerts(page)[0] and "secret-internal-detail" not in page.text, alerts(page)
+        assert ">남아야 하는 질문</textarea>" in v.get("/advice").text
+
+
+def test_missing_key_is_told_before_typing():
+    fresh_db()
+    user, v = signed_in()
+    page = v.get("/advice").text
+    assert 'href="/account"' in page and "disabled" in page
+    assert alerts(ask(v)) and reports_of(user["id"]) == []
+
+
+def test_other_users_templates_and_reports_are_404():
+    fresh_db()
+    from core import models
+    owner, _ = signed_in("owner")
+    theirs = template(owner["id"], "남의 템플릿")
+    report = save_report(owner["id"], "남의 보고서")["id"]
+    _, v = with_key("mallory")
+    for path in (f"/reports/{report}", f"/reports/{report}/pdf", f"/templates/{theirs['id']}/edit",
+                 f"/advice?from={report}"):
+        assert v.get(path).status_code == 404, path
+    form = {"name": "가로챔", "scope": "all"}
+    for path in (f"/reports/{report}/delete", f"/templates/{theirs['id']}", f"/templates/{theirs['id']}/delete"):
+        assert v.post(path, data=form).status_code == 404, path
+    assert ask(v, template_id=theirs["id"]).status_code == 404
+    assert models.get_template_by_id(theirs["id"])["template_name"] == "남의 템플릿"
+    assert models.get_report_by_id(report)
+    assert "남의" not in v.get("/advice").text + v.get("/reports").text
+
+
+def test_templates_are_edited_by_id_and_names_do_not_repeat():
+    fresh_db()
+    from core import models
+    user, v = signed_in()
+    page = v.post("/templates", data={"name": "본사", "use_sector": "on", "sector": "제조", "size": "대기업"})
+    (made,) = models.get_templates_by_user(user["id"])
+    assert page.url.path == "/advice" and page.url.params["template"] == str(made["id"]), "만든 템플릿이 선택되지 않음"
+    items = json.loads(made["items"])
+    assert items["sector"] == {"value": "제조", "enabled": True} and items["size"]["enabled"] is False
+    assert alerts(v.post("/templates", data={"name": "본사"})), "같은 이름이 또 만들어짐"
+    assert alerts(v.post("/templates", data={"name": "  "}))
+    v.post("/templates", data={"name": "지사"})
+    other = next(t for t in models.get_templates_by_user(user["id"]) if t["template_name"] == "지사")
+    assert alerts(v.post(f"/templates/{other['id']}", data={"name": "본사"}))
+    v.post(f"/templates/{made['id']}", data={"name": "본사", "use_sector": "on", "sector": "없는 값"})
+    assert json.loads(models.get_template_by_id(made["id"])["items"])["sector"]["value"] != "없는 값"
+    report = models.create_report(user["id"], made["id"], made["items"], "s", "p", answer())["id"]
+    v.post(f"/templates/{made['id']}/delete", data={"scope": "keep"})
+    assert not models.get_template_by_id(made["id"]) and models.get_report_by_id(report)
+
+
+def test_model_text_is_not_interpreted_as_markup():
+    fresh_db()
+    from core import models
+    user, v = signed_in()
+    result = answer(
+        summary="<script>a()</script>",
+        conclusion="## 결론\n\n**보관** 1~3년, 51~300명\n\n<script>b()</script> ![x](https://evil.test/p)",
+        applicable_laws=[{"law_name": "법 <b>굵게</b>", "article": "제1조", "content": "1년~3년 … 5년~7년"}],
+        precedents=["옛 형식의 문자열"], gray_areas=["~주의~"])
+    rid = models.create_report(user["id"], None, "{손상", "s", "p ~~a~~", result)["id"]
+    page = v.get(f"/reports/{rid}").text
+    assert "<script>a" not in page and "<script>b" not in page and "<b>굵게" not in page
+    assert "<img" not in page and "<del>" not in page and "<s>" not in page
+    assert "51~300명" in page and "1년~3년 … 5년~7년" in page and "<strong>보관</strong>" in page
+    broken = models.create_report(user["id"], None, None, "s", "p", "{손상")["id"]
+    assert alerts(v.get(f"/reports/{broken}")) and v.get("/reports").status_code == 200
+
+
+def test_wrongly_shaped_stored_values_do_not_break_the_screens():
+    """옛 버전이 저장한 결과·템플릿은 지금 형식과 다를 수 있다."""
+    fresh_db()
+    from core import models
+    user, v = with_key()
+    old = json.dumps({"summary": 1, "conclusion": "c", "applicable_laws": "없음", "precedents": "없음",
+                      "gray_areas": "없음", "similar_history": "1", "failed_searches": 5}, ensure_ascii=False)
+    rid = models.create_report(user["id"], None, '{"sector": "IT"}', "s", "p", old)["id"]
+    assert v.get(f"/reports/{rid}").status_code == 200
+    assert v.get(f"/reports/{rid}/pdf").content.startswith(b"%PDF")
+    assert v.get("/reports").status_code == 200
+    nulls = answer(applicable_laws=[{"law_name": "법", "article": None, "content": None}],
+                   precedents=[{"case_no": None, "summary": 3, "relevance": None}])
+    rid = models.create_report(user["id"], None, None, "s", "p", nulls)["id"]
+    assert "None" not in v.get(f"/reports/{rid}").text, "빈 값이 None으로 보임"
+    assert v.get(f"/reports/{rid}/pdf").content.startswith(b"%PDF")
+    tid = models.create_template(user["id"], "옛것", '{"sector": "IT", "size": {"enabled": true}}')["id"]
+    assert v.get("/advice").status_code == 200
+    assert v.get(f"/templates/{tid}/edit").status_code == 200
+    with advisor(lambda **kw: json.loads(answer())):
+        assert ask(v, template_id=str(tid)).status_code == 200
+        wait_job(user["id"])
+
+
+def test_cited_articles_show_the_stored_text():
+    fresh()
+    from core import models
+    user, v = signed_in()
+    law = models.get_all_laws()[0]
+    article = chunk("15", "저장된 원문입니다", mst=law.mst_id)
+    article.article_label = "제15조(시험)"
+    cs.upsert_chunks([article])
+    cited = [{"law_name": law.law_name.replace(" ", ""), "article": "제15조(수집) 제1항", "content": "요약"},
+             {"law_name": law.law_name, "article": "제99조", "content": "요약"}]
+    rid = models.create_report(user["id"], None, None, "s", "p", answer(applicable_laws=cited))["id"]
+    page = v.get(f"/reports/{rid}").text
+    assert "저장된 원문입니다" in page and page.count("원문 확인 안 됨") == 1
+
+
+def test_pdf_is_downloaded_from_the_report():
+    fresh_db()
+    user, v = signed_in()
+    rid = save_report(user["id"], "pdf")["id"]
+    pdf = v.get(f"/reports/{rid}/pdf")
+    assert pdf.content.startswith(b"%PDF") and "attachment" in pdf.headers["content-disposition"]
+    v.post(f"/reports/{rid}/delete")
+    assert v.get(f"/reports/{rid}").status_code == 404
+
+
+def test_law_search_has_its_own_address():
+    fresh()
+    _, v = signed_in()
+    cs.upsert_chunks([chunk("1", "수집 제한\n① 첫째 항")])
+    page = v.get("/search", params={"q": "수집", "n": "999", "sector": "제조"})
+    assert "① 첫째 항" in page.text and 'value="수집"' in page.text
+    assert v.get("/search").status_code == 200
+
+
+def test_article_keeps_its_line_breaks():
+    from bs4 import BeautifulSoup
+    from core.rag.chunker import parse_chunks
+    xml = ("<법령><조문><조문단위 조문키='1'><조문번호>1</조문번호><조문여부>조문</조문여부>"
+           "<조문내용>제1조(목적)</조문내용><항><항내용>① 첫째 &lt;개정 2020. 1. 1.&gt;</항내용>"
+           "<호><호내용>1.  하나</호내용></호></항><항><항내용>② 둘째</항내용></항></조문단위></조문></법령>")
+    (parsed,) = parse_chunks(BeautifulSoup(xml, "lxml-xml"), "m", "법", "법률", "20260101", "공통", None, None)
+    assert parsed.full_text.split("\n")[1:] == ["① 첫째", "  1. 하나", "② 둘째"], repr(parsed.full_text)
+
+
+def test_progress_names_what_is_being_searched():
+    steps = []
+    reply = used("rag_search")
+    reply.content[0].input = {"query": "CCTV 고지"}
+    advise([reply, said(answer())], on_step=steps.append)
+    assert any("CCTV 고지" in text for text in steps) and len(steps) >= 2, steps
 
 
 if __name__ == "__main__":

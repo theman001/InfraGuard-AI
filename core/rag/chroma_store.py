@@ -235,6 +235,18 @@ def search(
     return output
 
 
+def get_article(article_no: str, *, mst_id: str = "", law_name: str = "") -> dict | None:
+    """조문 하나 {"article_label", "full_text", "effective_date"}. 없으면 None."""
+    law = {"mst_id": mst_id} if mst_id else {"law_name": law_name}
+    got = _get_collection().get(where={"$and": [law, {"article_no": article_no}]}, limit=1,
+                                include=["documents", "metadatas"])
+    if not got["ids"]:
+        return None
+    meta = got["metadatas"][0]
+    return {"article_label": meta.get("article_label", ""), "full_text": got["documents"][0],
+            "effective_date": meta.get("effective_date", "")}
+
+
 def get_collection_count() -> int:
     """저장된 조문 수 (벡터 수가 아니다)."""
     return sum("~" not in i for i in _get_collection().get(include=[])["ids"])

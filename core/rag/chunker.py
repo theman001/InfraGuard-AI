@@ -21,7 +21,10 @@ _REVISION_RE = re.compile(r"<(?:개정|신설|삭제)[^>]*>")
 
 
 def _clean(text: str) -> str:
-    return " ".join(_REVISION_RE.sub("", text).split())
+    """개정 이력 표시와 겹친 공백을 없앤다. 항·호·목의 줄바꿈과 들여쓰기(최대 4칸)는 남긴다."""
+    lines = _REVISION_RE.sub("", text).splitlines()
+    return "\n".join(" " * min(len(line) - len(line.lstrip()), 4) + " ".join(line.split())
+                     for line in lines if line.strip())
 
 
 @dataclass

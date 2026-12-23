@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% block title %}오류{% endblock %}
+{% block content %}
+<div class="alert error" role="alert">{{ text }}</div>
+<p><a class="btn" href="/">처음으로</a></p>
+{% endblock %}
+{% block auth %}
+<div class="alert error" role="alert">{{ text }}</div>
+<p><a class="btn" href="/login">로그인 화면으로</a></p>
+{% endblock %}

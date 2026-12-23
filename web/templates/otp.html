@@ -1,0 +1,14 @@
+{% macro qr_block(qr, secret) %}
+<div class="otp">
+  <img src="{{ qr }}" alt="OTP 등록용 QR 코드" width="168" height="168">
+  <div>
+    <p>인증 앱(Google Authenticator 등)으로 QR 코드를 스캔하세요.</p>
+    <p class="muted">스캔이 안 되면 직접 입력<br><code data-secret>{{ secret }}</code></p>
+  </div>
+</div>
+{% endmacro %}
+{% macro code_input(name, label, autofocus=false) %}
+<label class="field">{{ label }}
+  <input name="{{ name }}" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" placeholder="6자리 숫자" required{% if autofocus %} autofocus{% endif %}>
+</label>
+{% endmacro %}

@@ -74,7 +74,7 @@ def sync_all(*, mst_id: str | None = None, force: bool = False, rebuild: bool = 
     return result
 
 
-# ── 백그라운드 실행 (관리자 화면) ──────────────────────────────────────────────
+# ── 백그라운드 실행 ────────────────────────────────────────────────────────────
 # ponytail: 상태는 프로세스 메모리 하나. 프로세스를 여러 개 띄우면 DB로 옮긴다.
 
 _lock = threading.Lock()
@@ -82,15 +82,19 @@ _job = {"running": False, "label": "", "log": [], "result": None, "error": None}
 
 
 def start_job(label: str = "", **options) -> bool:
-    """sync_all을 별도 스레드로 실행. 이미 실행 중이면 False."""
+    """sync_all을 별도 스레드로 실행 (관리자 화면·스케줄러). 이미 실행 중이면 False."""
     with _lock:
         if _job["running"]:
             return False
         _job.update(running=True, label=label, log=[], result=None, error=None)
 
+    def log(line: str) -> None:
+        _job["log"].append(line)
+        logger.info(line)
+
     def run() -> None:
         try:
-            _job["result"] = sync_all(log=_job["log"].append, **options)
+            _job["result"] = sync_all(log=log, **options)
         except Exception as e:  # noqa: BLE001
             logger.exception("법령 수집 실패")
             _job["error"] = str(e)

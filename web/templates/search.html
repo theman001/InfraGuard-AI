@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+{% block title %}법령 검색{% endblock %}
+{% block content %}
+<header class="page"><h1>법령 검색</h1><span class="muted">수집한 조문을 뜻이 가까운 순으로 찾습니다.</span></header>
+<form method="get" action="/search" class="row">
+  <input name="q" value="{{ q }}" maxlength="1000" class="grow" placeholder="예) CCTV 설치 개인정보 고지 의무" aria-label="검색어" required autofocus>
+  <select name="sector" aria-label="업종">
+    <option value="">모든 업종</option>
+    {% for s in sectors %}<option{% if s == sector %} selected{% endif %}>{{ s }}</option>{% endfor %}
+  </select>
+  <select name="cert" aria-label="인증">
+    <option value="">모든 인증</option>
+    {% for c in certs %}<option{% if c == cert %} selected{% endif %}>{{ c }}</option>{% endfor %}
+  </select>
+  <select name="n" aria-label="결과 수">
+    {% for k in [5, 10, 20] %}<option value="{{ k }}"{% if k == n %} selected{% endif %}>{{ k }}건</option>{% endfor %}
+    {% if n not in [5, 10, 20] %}<option value="{{ n }}" selected>{{ n }}건</option>{% endif %}
+  </select>
+  <button class="btn primary">검색</button>
+</form>
+<section>
+{% if results is not none %}
+  {% for r in results %}
+  <article class="card">
+    <h3>{{ r.law_name }} {{ r.article_label }}</h3>
+    <p><small class="muted">시행 {{ r.effective_date|day or "-" }} · 유사도 {{ "%.0f"|format(100 * [0, 1 - r.distance]|max) }}%</small></p>
+    <div class="law-text">{{ r.full_text }}</div>
+  </article>
+  {% else %}
+  <p class="muted">관련 조문을 찾지 못했습니다. 다른 말로 검색해 보세요.</p>
+  {% endfor %}
+{% elif count is not none %}
+  <p class="muted">저장된 조문 {{ "{:,}".format(count) }}개{% if not count %} — 관리자가 '법령 수집'을 먼저 실행해야 합니다.{% endif %}</p>
+{% endif %}
+</section>
+{% endblock %}

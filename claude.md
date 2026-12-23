@@ -6,10 +6,10 @@
 
 ## 프로젝트 개요
 
-Streamlit 기반 한국 법률 자문 RAG 서비스. Rock 5 보드(ARM64)에서 Docker로 구동.
+FastAPI 서버 렌더링 화면을 가진 한국 법률 자문 RAG 서비스. Rock 5 보드(ARM64)에서 Docker로 구동.
 
 **기술 스택**
-- Web UI: Streamlit (포트 8501, 컨테이너명: `infra-guard-ai`)
+- Web UI: FastAPI + Jinja2 (`python -m web` 한 프로세스: 화면 8501, `/policy` API 8090. 컨테이너명: `infra-guard-ai`)
 - 벡터 DB: ChromaDB (PersistentClient, `legal_advisory` 컬렉션)
 - 임베딩: snunlp/KR-SBERT-V40K-klueNLI-augSTS (sentence-transformers, 로컬)
 - LLM: Anthropic Claude API
@@ -18,7 +18,8 @@ Streamlit 기반 한국 법률 자문 RAG 서비스. Rock 5 보드(ARM64)에서 
 
 **주요 디렉토리**
 ```
-app/          — Streamlit 페이지 (건드리지 말 것)
+web/          — 화면 (라우터 · templates/ · static/)
+api/          — /policy REST API
 core/
   auth.py     — 인증 (건드리지 말 것)
   rag/
@@ -37,7 +38,7 @@ db/           — SQLite
 
 ## 작업 원칙
 
-1. **`app/`, `core/auth.py` 등 기존 Streamlit/인증 로직은 절대 수정하지 않는다.**
+1. **`core/auth.py`의 인증 로직은 수정하지 않는다.**
 2. **`core/rag/chroma_store.py`의 `search()` 함수는 수정하지 않고 import만 한다.**
 3. **`core/advisor/claude_client.py`의 `generate_advisory()`는 외부 API에서 사용하지 않는다** (Claude API 비용/지연 큼).
 4. 신규 기능은 별도 파일로 추가한다.

@@ -1,0 +1,22 @@
+{% extends "auth.html" %}
+{% from "otp.html" import qr_block, code_input %}
+{% block title %}회원가입{% endblock %}
+{% block auth %}
+{% if state %}
+<p>아이디 <strong>{{ username }}</strong></p>
+{{ qr_block(qr, secret) }}
+<form method="post" action="/signup/confirm" class="stack">
+  <input type="hidden" name="state" value="{{ state }}">
+  {{ code_input("code", "앱에 표시된 코드", true) }}
+  <div class="row"><a class="btn" href="/signup">이전</a><button class="btn primary grow">가입 신청</button></div>
+</form>
+{% else %}
+<form method="post" action="/signup" class="stack">
+  <label class="field">사용할 아이디
+    <input name="username" autocomplete="username" minlength="3" maxlength="32" required autofocus>
+    <small class="muted">영문·숫자·밑줄 3~32자. 가입 후 관리자 승인이 필요합니다.</small>
+  </label>
+  <button class="btn primary block">다음</button>
+</form>
+{% endif %}
+{% endblock %}

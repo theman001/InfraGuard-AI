@@ -18,6 +18,7 @@ import json
 import logging
 import os
 import re
+from collections.abc import Callable
 
 import anthropic
 
@@ -46,6 +47,7 @@ _REQUIRED_KEYS = {"summary", "applicable_laws", "precedents", "conclusion",
 _LIST_ITEMS = {"applicable_laws": dict, "precedents": dict, "gray_areas": str, "similar_history": int}
 
 _SEARCH_KIND = {"rag_search": "법령", "search_decisions": "판례", "get_decision_text": "판례"}
+_STEP = {"rag_search": "법령 검색", "search_decisions": "판례 검색", "get_decision_text": "판례 원문 확인"}
 
 
 def generate_advisory(
@@ -56,6 +58,7 @@ def generate_advisory(
     history_mode: str = "OFF",
     claude_api_key: str = "",
     law_api_key: str = "",
+    on_step: Callable[[str], None] | None = None,
 ) -> dict:
     """
     자문 생성 메인 함수.
@@ -68,6 +71,7 @@ def generate_advisory(
         history_mode:   "ON" | "OFF"
         claude_api_key: 사용자 LLM API 키 (우선). 없으면 .env CLAUDE_API_KEY 폴백.
         law_api_key:    사용자 국가법령 API 키 (MCP 호출용). 없으면 .env LAW_OC_ID 폴백.
+        on_step:        진행 문구를 받는 함수. 여기서 예외를 던지면 다음 호출 전에 중단된다.
 
     Returns:
         자문 결과 dict
@@ -85,7 +89,7 @@ def generate_advisory(
     if not api_key or api_key == "your_claude_api_key_here":
         raise RuntimeError(
             "Claude API 키가 설정되지 않았습니다. "
-            "마이페이지에서 LLM API 키를 등록하거나 .env의 CLAUDE_API_KEY를 확인하세요."
+            "'내 계정'에서 Claude API 키를 등록하거나 .env의 CLAUDE_API_KEY를 확인하세요."
         )
 
     client = anthropic.Anthropic(api_key=api_key, max_retries=_MAX_RETRIES)
@@ -117,6 +121,7 @@ def generate_advisory(
     )
 
     failed_searches: set[str] = set()
+    step = on_step or (lambda text: None)
 
     def finish(response) -> dict:
         result = _parse_advisory_json(_extract_text(response.content), client, messages, response)
@@ -128,6 +133,7 @@ def generate_advisory(
         for iteration in range(MAX_ITERATIONS):
             logger.debug("Claude API 호출 (iteration=%d)", iteration + 1)
 
+            step("답변 작성 중" if iteration else "요청 분석 중")
             response = _create(client, messages)
 
             logger.debug("stop_reason=%s", response.stop_reason)
@@ -145,6 +151,8 @@ def generate_advisory(
                 for block in response.content:
                     if block.type == "tool_use":
                         logger.debug("tool 실행: %s  input=%s", block.name, block.input)
+                        query = str((block.input or {}).get("query", ""))[:60]
+                        step(f"{_STEP.get(block.name, block.name)}{': ' + query if query else ''}")
                         result_text = execute_tool(block.name, block.input, law_api_key=_law_key)
                         # tool 결과도 길이 제한 (판례 원문 등이 너무 길면 토큰 급증)
                         if len(result_text) > 6000:
@@ -271,7 +279,7 @@ def _parse_advisory_json(
         return result
 
     raise RuntimeError(
-        f"JSON 파싱 최종 실패.\n--- raw ---\n{retry_text[:500]}"
+        f"답변 형식이 맞지 않아 결과를 만들지 못했습니다. 다시 시도해주세요.\n--- raw ---\n{retry_text[:500]}"
     )
 
 

@@ -10,7 +10,7 @@ import os
 import time
 
 from test_critical import (  # noqa: I001 — 먼저 import해야 환경이 설정된다
-    ROOT, fresh_db, new_visitor, admin_first_login, otp_login, run_tests, tool_executor,
+    COOKIE, ROOT, admin_first_login, alerts, fresh_db, new_visitor, otp_login, run_tests, tool_executor, who,
 )
 
 import pyotp
@@ -33,61 +33,51 @@ def session_count() -> int:
         return conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0]
 
 
-def click_logout(at) -> None:
-    next(b for b in at.button if "로그아웃" in b.label).click().run()
-
-
-def button_keys(at) -> set[str]:
-    return {b.key for b in at.button if b.key}
-
-
-def try_login(username: str, code: str):
-    at = new_visitor()
-    at.text_input(key="login_username").input(username).run()
-    at.text_input(key="login_otp").input(code)
-    at.button(key="btn_login").click().run()
-    return at
-
-
 def wrong_code(secret: str) -> str:
     from core.auth import verify_otp
     return next(c for c in ("000000", "111111", "222222", "333333") if not verify_otp(secret, c))
 
 
+def try_login(username: str, code: str):
+    """(방문자, 로그인 응답)"""
+    v = new_visitor()
+    return v, v.post("/login", data={"username": username, "otp": code})
+
+
+def signed_in(name: str = "alice", role: str = "user"):
+    user, secret = make_user(name, role)
+    v = new_visitor()
+    otp_login(v, name, secret)
+    return user, v
+
+
 # ── S3·S4: 로그아웃 ───────────────────────────────────────────────────────────
 
-def test_logout_revokes_server_session_without_cookie_header():
+def test_logout_revokes_server_session():
     fresh_db()
-    _, secret = make_user("alice")
-    at = new_visitor()  # 로그인 후 새로고침하지 않으면 st.context.cookies에 토큰이 없다
-    otp_login(at, "alice", secret)
+    _, v = signed_in()
     assert session_count() == 1
-    click_logout(at)
-    assert at.session_state["user"] is None
+    stolen = v.cookies.get(COOKIE)
+    v.post("/logout")
     assert session_count() == 0, "로그아웃 후에도 서버 세션이 남음"
+    v.cookies.set(COOKIE, stolen)
+    assert who(v) is None, "복사해 둔 쿠키로 다시 들어옴"
 
 
 def test_logout_leaves_nothing_for_the_next_user():
     fresh_db()
-    _, secret = make_user("alice")
-    at = new_visitor()
-    otp_login(at, "alice", secret)
-    at.session_state["advisor_result"] = {"summary": "alice의 자문"}
-    at.session_state["advisor_prompt"] = "alice의 질의"
-    click_logout(at)
-    assert not at.exception, at.exception
-    left = [k for k in ("advisor_result", "advisor_prompt") if k in at.session_state]
-    assert not left, f"다음 사용자에게 남는 상태: {left}"
+    _, v = signed_in()
+    page = v.post("/logout")
+    assert page.url.path == "/login" and COOKIE not in v.cookies
+    assert "data-clear-drafts" in page.text, "브라우저에 남은 입력 초안을 지우지 않음"
 
 
 def test_stale_cookie_does_not_crash_the_page():
     fresh_db()
-    from streamlit.testing.v1 import AppTest
-    import app.components.auth as authmod
-    authmod._read_cookie = lambda name: "revoked-token"
-    at = AppTest.from_file(str(ROOT / "app" / "main.py"), default_timeout=60)
-    at.run()
-    assert not at.exception, str(at.exception[0].value)
+    v = new_visitor()
+    v.cookies.set(COOKIE, "revoked-token")
+    page = v.get("/account")
+    assert page.status_code == 200 and page.url.path == "/login"
 
 
 # ── S5: 접속 중 세션에 반영 ───────────────────────────────────────────────────
@@ -95,12 +85,9 @@ def test_stale_cookie_does_not_crash_the_page():
 def test_suspension_ends_the_live_session():
     fresh_db()
     from core import models
-    user, secret = make_user("alice")
-    at = new_visitor()
-    otp_login(at, "alice", secret)
+    user, v = signed_in()
     models.update_user_status(user["id"], "suspended")
-    at.run()
-    assert at.session_state["user"] is None, "정지된 사용자가 계속 로그인 상태"
+    assert who(v) is None, "정지된 사용자가 계속 로그인 상태"
     models.update_user_status(user["id"], "active")
     assert session_count() == 0, "재활성화하면 옛 세션이 되살아남"
 
@@ -108,17 +95,13 @@ def test_suspension_ends_the_live_session():
 def test_demotion_removes_admin_panel_from_live_session():
     fresh_db()
     from core import models
-    user, secret = make_user("boss", "admin")
+    user, v = signed_in("boss", "admin")
     other, _ = make_user("bob")
-    at = new_visitor()
-    otp_login(at, "boss", secret)
-    at.session_state["page"] = "admin"
-    at.run()
-    assert f"role_{other['id']}" in button_keys(at)
+    assert f"/admin/users/{other['id']}/role" in v.get("/admin/users").text
     models.update_user_role(user["id"], "user")
-    at.run()
-    assert at.session_state["user"]["role"] == "user", "강등이 반영되지 않음"
-    assert f"role_{other['id']}" not in button_keys(at), "강등 후에도 관리 기능이 보임"
+    assert v.get("/admin/users").status_code == 403, "강등 후에도 관리 기능이 보임"
+    v.post(f"/admin/users/{other['id']}/role", data={"role": "admin"})
+    assert models.get_user_by_username("bob")["role"] == "user", "강등 후에도 관리 기능이 실행됨"
 
 
 def test_otp_reset_revokes_sessions():
@@ -135,9 +118,8 @@ def test_another_visitor_does_not_end_the_admin_setup_session():
     from core.auth import admin_setup_token
     admin = new_visitor()
     admin_first_login(admin, admin_setup_token())
-    new_visitor()  # 다른 사람이 접속
-    admin.run()
-    assert admin.session_state["user"], "OTP 등록 중인 admin이 튕김"
+    new_visitor().get("/login")  # 다른 사람이 접속
+    assert who(admin) == "admin", "OTP 등록 중인 admin이 튕김"
 
 
 # ── S6: OTP 무차별 대입·재사용 ────────────────────────────────────────────────
@@ -146,8 +128,8 @@ def test_used_otp_code_is_rejected():
     fresh_db()
     _, secret = make_user("alice")
     code = pyotp.TOTP(secret).now()
-    assert try_login("alice", code).session_state["user"]
-    assert try_login("alice", code).session_state["user"] is None, "같은 코드가 두 번 통과"
+    assert who(try_login("alice", code)[0])
+    assert who(try_login("alice", code)[0]) is None, "같은 코드가 두 번 통과"
 
 
 def test_repeated_failures_lock_the_account_for_a_while():
@@ -157,12 +139,22 @@ def test_repeated_failures_lock_the_account_for_a_while():
     bad = wrong_code(secret)
     for _ in range(5):
         try_login("alice", bad)
-    at = try_login("alice", pyotp.TOTP(secret).now())
-    assert at.session_state["user"] is None, "5회 실패 후에도 바로 로그인됨"
-    assert "너무 많" in at.error[0].value
+    v, page = try_login("alice", pyotp.TOTP(secret).now())
+    assert who(v) is None, "5회 실패 후에도 바로 로그인됨"
+    assert "너무 많" in alerts(page)[0]
     with get_conn() as conn:
         conn.execute("UPDATE login_attempts SET locked_until = ?", (int(time.time()) - 1,))
-    assert try_login("alice", pyotp.TOTP(secret).now()).session_state["user"], "잠금이 풀리지 않음"
+    assert who(try_login("alice", pyotp.TOTP(secret).now())[0]), "잠금이 풀리지 않음"
+
+
+def test_setup_token_guessing_is_limited():
+    fresh_db()
+    from core.auth import admin_setup_token
+    for _ in range(5):
+        admin_first_login(new_visitor(), "guess")
+    v = new_visitor()
+    page = admin_first_login(v, admin_setup_token())
+    assert who(v) is None and "너무 많" in alerts(page)[0], "설정 토큰은 무한히 시도할 수 있음"
 
 
 def test_login_errors_do_not_reveal_which_accounts_exist():
@@ -172,8 +164,53 @@ def test_login_errors_do_not_reveal_which_accounts_exist():
     no_otp, _ = make_user("carol")
     models.reset_user_otp(no_otp["id"])
     bad = wrong_code(secret)
-    messages = {try_login(name, bad).error[0].value for name in ("alice", "nobody", "carol")}
+    messages = {alerts(try_login(name, bad)[1])[0] for name in ("alice", "nobody", "carol")}
     assert len(messages) == 1, f"계정마다 다른 메시지: {messages}"
+
+
+# ── 폼·쿠키로 바꾸면서 새로 필요한 방어 ───────────────────────────────────────
+
+def test_post_without_matching_origin_is_refused():
+    fresh_db()
+    _, v = signed_in()
+    token = v.cookies.get(COOKIE)
+    for origin in (None, "http://evil.test", "http://testserver:81", "null"):
+        attacker = new_visitor(origin)
+        attacker.cookies.set(COOKIE, token)
+        status = attacker.post("/logout").status_code
+        assert status == 403 and session_count() == 1, f"Origin={origin} → {status}"
+    proxied = new_visitor("https://law.example.com")  # 프록시가 Host를 바꾼 경우
+    proxied.cookies.set(COOKIE, token)
+    assert proxied.post("/logout", headers={"X-Forwarded-Host": "law.example.com"}).status_code != 403
+    assert session_count() == 0
+
+
+def test_session_cookie_is_not_readable_by_scripts():
+    fresh_db()
+    _, secret = make_user("alice")
+    v = new_visitor()
+    page = v.post("/login", data={"username": "alice", "otp": pyotp.TOTP(secret).now()}, follow_redirects=False)
+    cookie = page.headers["set-cookie"].lower()
+    assert "httponly" in cookie and "samesite=lax" in cookie and "secure" not in cookie, cookie
+
+
+def test_pages_send_security_headers():
+    fresh_db()
+    page = new_visitor().get("/login")
+    csp = page.headers["content-security-policy"]
+    for rule in ("default-src 'self'", "frame-ancestors 'none'", "form-action 'self'"):
+        assert rule in csp, csp
+    assert page.headers["x-content-type-options"] == "nosniff"
+    assert page.headers["referrer-policy"] == "same-origin"  # no-referrer면 브라우저가 Origin: null을 보낸다
+    assert page.headers["cache-control"] == "no-store"
+    assert "https://" not in page.text and "<script>" not in page.text and " style=" not in page.text
+    static = new_visitor().get("/static/app.css")  # 업데이트 뒤 옛 CSS·JS를 쓰지 않게 매번 확인
+    assert static.headers.get("cache-control") == "no-cache", static.headers.get("cache-control")
+
+
+def test_large_bodies_are_refused():
+    fresh_db()
+    assert new_visitor().post("/login", data={"username": "a" * 2_000_000}).status_code == 413
 
 
 # ── S7: MCP 서브프로세스 ──────────────────────────────────────────────────────

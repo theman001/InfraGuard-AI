@@ -10,12 +10,10 @@ if [ "$(id -u)" = "0" ]; then
     export HOME=/tmp USER=app LOGNAME=app
     exec setpriv --reuid="$uid" --regid="$gid" --clear-groups /bin/sh "$0" "$@"
 fi
-# uvicorn(FastAPI)을 백그라운드로 먼저 기동 후 streamlit을 포그라운드로 실행.
-# streamlit이 PID 1이 되어 컨테이너 수명을 관리한다.
 python -c "from core.crypto import require_key; require_key()" || exit 1  # 키 없이 뜨지 않게
-# API와 Streamlit이 벡터 DB를 공유하므로 Chroma 서버를 먼저 띄운다 (외부에 열지 않음).
 
-# 죽으면 다시 띄운다. 컨테이너 수명은 PID 1인 streamlit이 정한다.
+# 벡터 DB는 컨테이너 안의 Chroma 서버 하나만 연다 (외부에 열지 않음. docker exec 스크립트도 이 서버를 쓴다).
+# 죽으면 다시 띄운다. 컨테이너 수명은 PID 1인 웹 프로세스가 정한다.
 keep_alive() {
     while true; do
         "$@"
@@ -24,9 +22,4 @@ keep_alive() {
     done
 }
 keep_alive chroma run --path "${CHROMA_PATH:-/app/data/chroma_db}" --host 127.0.0.1 --port "${CHROMA_PORT:-8000}" &
-keep_alive uvicorn api.main:app --host 0.0.0.0 --port 8090 --workers 1 &
-exec streamlit run app/main.py \
-     --server.port=8501 \
-     --server.address=0.0.0.0 \
-     --server.headless=true \
-     --server.fileWatcherType=none
+exec python -m web  # 화면 8501 + /policy API 8090
