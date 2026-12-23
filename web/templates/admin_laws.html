@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% block title %}법령 목록{% endblock %}
+{% block content %}
+<header class="page">
+  <h1>법령 목록</h1><span class="muted">{{ laws|length }}건</span>
+  <input class="right" data-filter="#laws" placeholder="이름·분류로 거르기" aria-label="목록 거르기">
+</header>
+<details class="card"{% if new %} open{% endif %}>
+  <summary>법령 추가</summary>
+  <form method="post" action="/admin/laws" class="stack">
+    <div class="grid-3">
+      <label class="field">법령명 <input name="law_name" value="{{ new.law_name if new }}" required></label>
+      <label class="field">MST 번호 <input name="mst_id" value="{{ new.mst_id if new }}" inputmode="numeric" required></label>
+      <label class="field">법령구분 <select name="law_type">{% for t in law_types %}<option{% if new and new.law_type == t %} selected{% endif %}>{{ t }}</option>{% endfor %}</select></label>
+      <label class="field">분류 <select name="category">{% for c in categories %}<option{% if new and new.category == c %} selected{% endif %}>{{ c }}</option>{% endfor %}</select></label>
+      <label class="field">업종·인증 <input name="target" value="{{ new.target if new }}" placeholder="업종별·인증별일 때"></label>
+    </div>
+    <div class="row"><button class="btn primary right">추가</button></div>
+  </form>
+</details>
+<section>
+<table id="laws">
+  <thead><tr><th>법령명</th><th>MST</th><th>구분</th><th>분류</th><th>수집 범위</th><th>시행일</th><th class="actions">작업</th></tr></thead>
+  <tbody>
+  {% for law in laws %}
+    <tr>
+      <td><strong>{{ law.law_name }}</strong>{% if not law.is_active %} <span class="badge">비활성</span>{% endif %}</td>
+      <td>{{ law.mst_id }}</td>
+      <td class="nowrap">{{ law.law_type or "" }}</td>
+      <td>{{ law.category or "" }}{% if law.sector or law.cert %} · {{ law.sector or law.cert }}{% endif %}</td>
+      <td class="nowrap">{% if law.articles %}<span title="제{{ law.articles|replace(',', '·') }}조">조문 {{ law.articles.split(",")|length }}개</span>{% else %}전체{% endif %}</td>
+      <td class="nowrap">{{ law.last_effective_date|day if law.last_effective_date else "미수집" }}</td>
+      <td class="actions">
+        <a class="btn" href="/admin/laws/{{ law.id }}">수정</a>
+        <form method="post" action="/admin/laws/{{ law.id }}/delete"><button class="btn danger" data-confirm="{{ law.law_name }}을(를) 목록에서 지우고 저장된 조문도 삭제할까요?">삭제</button></form>
+      </td>
+    </tr>
+  {% else %}
+    <tr><td colspan="7" class="muted">등록된 법령이 없습니다.</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+</section>
+{% endblock %}

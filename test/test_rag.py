@@ -16,9 +16,9 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from test_critical import (  # noqa: I001 — 먼저 import해야 환경이 설정된다
-    fresh_db, new_visitor, otp_login, run_tests,
+    alerts, fresh_db, new_visitor, otp_login, run_tests,
 )
-from test_security import make_user
+from test_security import make_user, signed_in
 
 from bs4 import BeautifulSoup
 
@@ -94,12 +94,18 @@ def only_law(mst: str = "111", **columns) -> int:
 
 
 def admin_page():
-    _, secret = make_user("boss", "admin")
-    at = new_visitor()
-    otp_login(at, "boss", secret)
-    at.session_state["page"] = "admin"
-    at.run()
-    return at
+    """관리자로 로그인한 방문자."""
+    return signed_in("boss", "admin")[1]
+
+
+def law_form(law_id: int, **changes) -> dict:
+    """법령 수정 화면이 보내는 값 (바꾸지 않은 칸은 현재 값)."""
+    from core import models
+    law = models.get_law_by_id(law_id)
+    data = {"law_name": law.law_name, "mst_id": law.mst_id, "law_type": law.law_type or "법률",
+            "category": law.category or "공통", "target": law.sector or law.cert or "", "active": "on"}
+    data.update(changes)
+    return {key: value for key, value in data.items() if value is not None}
 
 
 def wait_for_sync() -> dict:
@@ -164,13 +170,13 @@ def test_changed_classification_reaches_the_index():
 
 # ── A6: 옛 조문 ───────────────────────────────────────────────────────────────
 
-def _edit_law(at, law_id: int, mst: str | None = None, active: bool | None = None):
-    at.button(key=f"edit_{law_id}").click().run()
+def _edit_law(v, law_id: int, mst: str | None = None, active: bool | None = None):
+    changes = {}
     if mst is not None:
-        next(t for t in at.text_input if t.label == "MST ID").input(mst)
-    if active is not None:
-        next(c for c in at.checkbox if c.label == "활성화").set_value(active)
-    next(b for b in at.button if b.label == "저장").click().run()
+        changes["mst_id"] = mst
+    if active is False:
+        changes["active"] = None
+    return v.post(f"/admin/laws/{law_id}", data=law_form(law_id, **changes))
 
 
 def test_changing_the_mst_removes_the_old_articles():
@@ -202,9 +208,8 @@ def test_a_law_without_articles_is_collected_even_if_the_date_is_unchanged():
 
 # ── A7: 초기화 후 재수집 ──────────────────────────────────────────────────────
 
-def _run_reset(at) -> dict:
-    at.button(key="btn_rag_reset").click().run()
-    at.button(key="rag_yes").click().run()
+def _run_reset(v) -> dict:
+    v.post("/admin/rag/sync", data={"mode": "rebuild"})
     return wait_for_sync()
 
 
@@ -234,9 +239,9 @@ def test_rebuild_resets_the_law_list_to_the_defaults():
     only_law("999")  # 관리 화면에서 넣은 법령
     cs.upsert_chunks([chunk("9", "예전 법령", mst="999")])
     with defaults(("111", {}), ("222", {"articles": ["2"]})):
-        at = admin_page()
+        v = admin_page()
         fake_law_api(numbers=("1", "2"))
-        status = _run_reset(at)
+        status = _run_reset(v)
     assert registry() == ["111", "222"], f"법령 목록이 기본값으로 바뀌지 않음: {registry()}"
     got = sorted((r["mst_id"], r["article_no"]) for r in cs.search("본문", n_results=20))
     assert got == [("111", "1"), ("111", "2"), ("222", "2")], got
@@ -258,9 +263,9 @@ def test_failed_rebuild_keeps_the_existing_articles():
     only_law("111")
     cs.upsert_chunks([chunk("1", "기존 조문", mst="111")])
     with defaults(("111", {})):
-        at = admin_page()
+        v = admin_page()
         fake_law_api(fail=True)
-        status = _run_reset(at)
+        status = _run_reset(v)
     assert articles() == 1, "수집에 실패했는데 기존 조문이 삭제됨"
     assert status["result"]["failed"], status
     assert "test-oc" not in str(status), "오류 문구에 법령 키가 노출됨"
@@ -271,9 +276,9 @@ def test_a_law_whose_listed_articles_are_missing_keeps_the_old_ones():
     only_law("111")
     cs.upsert_chunks([chunk("1", "기존 조문", mst="111")])
     with defaults(("111", {"articles": ["7"]})):
-        at = admin_page()
+        v = admin_page()
         fake_law_api()
-        status = _run_reset(at)
+        status = _run_reset(v)
     assert articles() == 1, "남길 조문 번호가 안 맞아 법령이 비워짐"
     assert status["result"]["failed"], status
 
@@ -305,19 +310,21 @@ def test_default_list_keeps_decrees_searchable_for_every_sector():
 def test_collection_does_not_block_the_page():
     fresh()
     only_law("111")
-    at = admin_page()
+    v = admin_page()
     gate = threading.Event()
     fake_law_api(gate=gate)
     from core.rag import sync
     try:
-        at.button(key="btn_rag_force").click().run()
-        at.button(key="rag_yes").click().run(timeout=10)
-        assert sync.job_status()["running"], "화면 실행 안에서 수집함"
+        v.post("/admin/rag/sync", data={"mode": "force"})
+        assert sync.job_status()["running"], "요청 안에서 수집함"
+        assert v.get("/admin/rag/status").json()["running"]
         assert not sync.start_job(), "수집이 겹쳐 실행됨"
+        assert alerts(v.post("/admin/rag/sync", data={"mode": "sync"})), "진행 중인데 알려주지 않음"
     finally:
         gate.set()
     wait_for_sync()
     assert articles() == 1
+    assert not v.get("/admin/rag/status").json()["running"]
 
 
 # ── A8: 관리자의 법령 키 ──────────────────────────────────────────────────────
@@ -325,17 +332,107 @@ def test_collection_does_not_block_the_page():
 def test_admin_sync_uses_the_admins_law_key():
     fresh()
     only_law("111")
-    at = admin_page()
+    v = admin_page()
     from core import models
     models.update_user_api_keys(models.get_user_by_username("boss")["id"], law_api_key="admin-oc")
     urls = fake_law_api()
     saved = os.environ.pop("LAW_OC_ID")
     try:
-        at.button(key="btn_rag_single").click().run()
+        v.post("/admin/rag/sync", data={"mode": "single", "mst_id": "111"})
         wait_for_sync()
     finally:
         os.environ["LAW_OC_ID"] = saved
-    assert urls and "OC=admin-oc&" in urls[0], f"마이페이지 키를 쓰지 않음: {urls[:1]}"
+    assert urls and "OC=admin-oc&" in urls[0], f"내 계정의 키를 쓰지 않음: {urls[:1]}"
+
+
+def test_sync_without_a_law_key_does_not_start():
+    fresh()
+    only_law("111")
+    v = admin_page()
+    urls = fake_law_api()
+    saved = os.environ.pop("LAW_OC_ID")
+    try:
+        page = v.post("/admin/rag/sync", data={"mode": "rebuild"})
+    finally:
+        os.environ["LAW_OC_ID"] = saved
+    assert "API 키" in alerts(page)[0] and not urls
+    assert registry() == ["111"], "키가 없는데 법령 목록을 초기화함"
+
+
+def test_law_api_rejection_reason_is_shown():
+    fresh()
+    only_law("111")
+    v = admin_page()
+    body = ("<Response><result>사용자 정보 검증에 실패하였습니다.</result>"
+            "<msg>서버장비의 IP주소 및 도메인주소를 등록해 주세요.</msg></Response>").encode()
+    collector.requests.get = lambda url, timeout: types.SimpleNamespace(content=body, raise_for_status=lambda: None)
+    v.post("/admin/rag/sync", data={"mode": "sync"})
+    error = wait_for_sync()["result"]["failed"][0]["error"]
+    assert "IP주소 및 도메인주소를 등록" in error, error
+    page = v.get("/admin/rag")
+    assert "IP주소 및 도메인주소를 등록" in alerts(page)[0], "전부 실패했는데 완료로만 보임"
+
+
+# ── 법령 목록 화면 ────────────────────────────────────────────────────────────
+
+def test_admin_can_reclassify_a_law():
+    fresh()
+    law_id = only_law("111")
+    cs.upsert_chunks([chunk("1", "본문", mst="111")])
+    v = admin_page()
+    v.post(f"/admin/laws/{law_id}", data=law_form(law_id, category="업종별", target="제조"))
+    from core import models
+    law = models.get_law_by_id(law_id)
+    assert (law.category, law.sector) == ("업종별", "제조"), (law.category, law.sector)
+    assert cs.search("본문", sector="제조") and not cs.search("본문", sector="금융/핀테크"), "검색 색인의 분류가 그대로"
+
+
+def test_duplicate_mst_and_missing_values_are_reported():
+    fresh()
+    law_id = only_law("111")
+    from core import models
+    models.add_law("다른법", "222", "법률", "공통")
+    v = admin_page()
+    assert "이미 등록된" in alerts(_edit_law(v, law_id, mst="222"))[0]
+    new = {"law_name": "새 법", "mst_id": "222", "law_type": "법률", "category": "공통", "target": ""}
+    assert "이미 등록된" in alerts(v.post("/admin/laws", data=new))[0]
+    assert alerts(v.post("/admin/laws", data={**new, "mst_id": "  "}))
+    assert alerts(v.post("/admin/laws", data={**new, "mst_id": "333", "category": "없는 분류"}))
+    v.post("/admin/laws", data={**new, "mst_id": "333", "category": "인증별", "target": "ISMS-P"})
+    added = next(law for law in models.get_all_laws() if law.mst_id == "333")
+    assert (added.cert, added.sector) == ("ISMS-P", None)
+    assert "새 법" in v.get("/admin/laws").text
+
+
+def test_deleting_a_law_removes_its_articles():
+    fresh()
+    law_id = only_law("111")
+    cs.upsert_chunks([chunk("1", "본문", mst="111")])
+    admin_page().post(f"/admin/laws/{law_id}/delete")
+    from core import models
+    assert not models.get_law_by_id(law_id) and articles() == 0
+
+
+def test_law_screens_are_for_admins_only():
+    fresh()
+    law_id = only_law("111")
+    _, v = signed_in()
+    for path in ("/admin/laws", f"/admin/laws/{law_id}", "/admin/rag", "/admin/rag/status"):
+        assert v.get(path).status_code == 403, path
+    for path in ("/admin/laws", f"/admin/laws/{law_id}", f"/admin/laws/{law_id}/delete", "/admin/rag/sync"):
+        assert v.post(path, data={"mode": "rebuild"}).status_code == 403, path
+    from core import models
+    assert models.get_law_by_id(law_id)
+
+
+def test_admin_cannot_act_on_own_account():
+    fresh()
+    user, v = signed_in("boss", "admin")
+    for action in ("status", "role", "delete", "reset-otp"):
+        assert v.post(f"/admin/users/{user['id']}/{action}", data={"status": "suspended", "role": "user"}).status_code == 400
+    other, _ = make_user("bob")
+    assert v.post(f"/admin/users/{other['id']}/role", data={"role": "root"}).status_code == 400
+    assert v.post("/admin/users/999999/delete").status_code == 404
 
 
 if __name__ == "__main__":

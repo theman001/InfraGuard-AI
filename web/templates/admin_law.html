@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block title %}법령 수정{% endblock %}
+{% block content %}
+<header class="page"><h1>법령 수정</h1></header>
+{% if warning %}<div class="alert warn" role="status">{{ warning }}</div>{% endif %}
+<form method="post" action="/admin/laws/{{ law.id }}" class="card stack">
+  <div class="grid-3">
+    <label class="field">법령명 <input name="law_name" value="{{ law.law_name }}" required></label>
+    <label class="field">MST 번호 <input name="mst_id" value="{{ law.mst_id }}" inputmode="numeric" required></label>
+    <label class="field">법령구분 <select name="law_type">{% for t in law_types %}<option{% if t == law.law_type %} selected{% endif %}>{{ t }}</option>{% endfor %}</select></label>
+    <label class="field">분류 <select name="category">{% for c in categories %}<option{% if c == law.category %} selected{% endif %}>{{ c }}</option>{% endfor %}</select></label>
+    <label class="field">업종·인증 <input name="target" value="{{ law.sector or law.cert or '' }}" placeholder="업종별·인증별일 때"></label>
+  </div>
+  <label class="check"><input type="checkbox" name="active"{% if law.is_active %} checked{% endif %}> 검색·수집에 사용</label>
+  <p class="muted">MST 번호를 바꾸거나 사용을 끄면 저장된 조문을 지웁니다. MST를 바꿨다면 저장한 뒤 다시 수집하세요.</p>
+  <div class="row"><a class="btn right" href="/admin/laws">취소</a><button class="btn primary">저장</button></div>
+</form>
+{% endblock %}

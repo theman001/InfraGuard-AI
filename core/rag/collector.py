@@ -40,9 +40,12 @@ def fetch_law_xml(mst_id: str, oc_id: str = "") -> tuple[BeautifulSoup, str]:
         raise ValueError("국가법령 API 키가 없습니다. 마이페이지에 등록하거나 .env의 LAW_OC_ID를 설정하세요.")
 
     # ponytail: 법령당 요청 2회. 부담되면 law_registry에 법령ID를 저장해 1회로 줄인다.
-    id_tag = _get_xml(oc_id, f"target=law&MST={mst_id}", mst_id).find("법령ID")
+    found = _get_xml(oc_id, f"target=law&MST={mst_id}", mst_id)
+    id_tag = found.find("법령ID")
     if not id_tag:
-        raise ValueError(f"MST={mst_id}: 법령ID 없음 (인증키 또는 MST 확인 필요)")
+        # 키를 거부할 때는 사유가 result·msg에 온다 (예: 서버 IP·도메인 미등록)
+        said = " ".join(tag.text.strip() for tag in found.find_all(["result", "msg"]))
+        raise ValueError(f"MST={mst_id}: {said or '법령ID 없음 (인증키 또는 MST 확인 필요)'}")
     soup = _get_xml(oc_id, f"target=eflaw&ID={id_tag.text.strip()}", mst_id)
 
     # 조문 존재 여부 확인
