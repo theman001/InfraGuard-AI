@@ -62,8 +62,8 @@ async def guard(request: Request, call_next):
                 status_code=403)
     response = await call_next(request)
     response.headers.update(_HEADERS)
-    if not request.url.path.startswith("/static/"):
-        response.headers["Cache-Control"] = "no-store"
+    # 화면은 저장하지 않고, 정적 파일은 쓸 때마다 바뀌었는지 확인한다 (업데이트 뒤 옛 CSS·JS 방지)
+    response.headers["Cache-Control"] = "no-cache" if request.url.path.startswith("/static/") else "no-store"
     return response
 
 

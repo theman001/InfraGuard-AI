@@ -204,6 +204,8 @@ def test_pages_send_security_headers():
     assert page.headers["referrer-policy"] == "same-origin"  # no-referrer면 브라우저가 Origin: null을 보낸다
     assert page.headers["cache-control"] == "no-store"
     assert "https://" not in page.text and "<script>" not in page.text and " style=" not in page.text
+    static = new_visitor().get("/static/app.css")  # 업데이트 뒤 옛 CSS·JS를 쓰지 않게 매번 확인
+    assert static.headers.get("cache-control") == "no-cache", static.headers.get("cache-control")
 
 
 def test_large_bodies_are_refused():

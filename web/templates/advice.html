@@ -22,10 +22,12 @@
     {% for t in my_templates %}
     <div data-template="{{ t.id }}" hidden>
       <div class="tags row">{% for tag in t.tags %}<span class="badge">{{ tag }}</span>{% endfor %}</div>
-      <p class="row"><a class="btn" href="/templates/{{ t.id }}/edit">수정</a></p>
     </div>
     {% endfor %}
-    <p class="row"><a class="btn" href="/templates/new">새 템플릿</a></p>
+    <p class="row">
+      {% for t in my_templates %}<a class="btn" href="/templates/{{ t.id }}/edit" data-template="{{ t.id }}" hidden>수정</a>{% endfor %}
+      <a class="btn" href="/templates/new">새 템플릿</a>
+    </p>
   </section>
   <form id="advice" method="post" action="/advice" class="card stack">
     <label class="field">현재 상황 <small class="muted">선택</small>
