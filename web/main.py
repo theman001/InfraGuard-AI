@@ -15,6 +15,7 @@ from starlette.exceptions import HTTPException
 
 from core.db import init_db
 from core.models import purge_expired_sessions
+from core.rag.scheduler import start_scheduler
 from web import account, admin, advisory
 from web.common import HERE, redirect, render
 
@@ -34,6 +35,7 @@ _HEADERS = {
 async def lifespan(app: FastAPI):
     init_db()
     purge_expired_sessions()
+    start_scheduler()  # 월간 법령 수집
     yield
 
 

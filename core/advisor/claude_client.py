@@ -89,7 +89,7 @@ def generate_advisory(
     if not api_key or api_key == "your_claude_api_key_here":
         raise RuntimeError(
             "Claude API 키가 설정되지 않았습니다. "
-            "마이페이지에서 LLM API 키를 등록하거나 .env의 CLAUDE_API_KEY를 확인하세요."
+            "'내 계정'에서 Claude API 키를 등록하거나 .env의 CLAUDE_API_KEY를 확인하세요."
         )
 
     client = anthropic.Anthropic(api_key=api_key, max_retries=_MAX_RETRIES)

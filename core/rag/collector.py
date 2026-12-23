@@ -37,7 +37,7 @@ def fetch_law_xml(mst_id: str, oc_id: str = "") -> tuple[BeautifulSoup, str]:
     """
     oc_id = oc_id or os.environ.get("LAW_OC_ID", "").strip()
     if not oc_id or oc_id == "your_law_oc_id_here":
-        raise ValueError("국가법령 API 키가 없습니다. 마이페이지에 등록하거나 .env의 LAW_OC_ID를 설정하세요.")
+        raise ValueError("국가법령 API 키가 없습니다. '내 계정'에 등록하거나 .env의 LAW_OC_ID를 설정하세요.")
 
     # ponytail: 법령당 요청 2회. 부담되면 law_registry에 법령ID를 저장해 1회로 줄인다.
     found = _get_xml(oc_id, f"target=law&MST={mst_id}", mst_id)

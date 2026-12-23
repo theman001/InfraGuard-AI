@@ -1,7 +1,7 @@
 # ⚖️ 한국 법 자문 서비스
 
 AI 기반 한국 법령 검색 및 법률 자문 플랫폼.  
-Claude LLM + 국가법령정보 API + ChromaDB RAG를 결합한 Streamlit 웹 서비스.
+Claude LLM + 국가법령정보 API + ChromaDB RAG를 결합한 웹 서비스.
 
 ---
 
@@ -50,11 +50,11 @@ docker compose up -d
 
 1. `admin` 계정으로 최초 로그인 → OTP 등록
    - 아이디에 `admin`을 입력하고 설정 토큰을 넣습니다. `ADMIN_SETUP_TOKEN`을 지정하지 않았다면 접속 화면을 연 뒤 `docker compose logs infra-guard | grep "설정 토큰"`으로 확인합니다.
-   - 다른 사용자가 가입하면 **관리자 패널** → 계정 관리에서 **승인**해야 로그인할 수 있습니다.
-2. **마이페이지** → API 키 등록
+   - 다른 사용자가 가입하면 **계정** 메뉴에서 **승인**해야 로그인할 수 있습니다.
+2. **내 계정** → API 키 등록
    - 국가법령정보 API 키: https://open.law.go.kr 에서 발급
    - Claude API 키: https://console.anthropic.com 에서 발급
-3. **관리자 패널** → RAG 데이터 → **증분 수집** 실행  
+3. **법령 수집** 메뉴 → **수집 시작**  
    (법령 벡터 DB 초기 구축, 수 분 소요. 백그라운드에서 돌고, 이후에는 매월 1일 02:00에 자동 실행)
 
 ---
@@ -62,8 +62,8 @@ docker compose up -d
 ## 🔐 계정과 보안
 
 - 아이디는 영문·숫자·밑줄 3~32자입니다.
-- **OTP를 바꾸려면** 마이페이지 → OTP 재등록 (지금 쓰는 코드가 필요합니다).
-- **OTP를 잃어버리면** 관리자 패널 → 계정 관리 → **초기화**. 표시되는 코드를 본인에게 전달하면, 로그인 화면의 **OTP 재등록** 탭에서 24시간 안에 한 번 쓸 수 있습니다.
+- **OTP를 바꾸려면** 내 계정 → OTP 재등록 (지금 쓰는 코드가 필요합니다).
+- **OTP를 잃어버리면** 관리자의 **계정** 메뉴 → **OTP 초기화**. 표시되는 코드를 본인에게 전달하면, 로그인 화면의 **OTP 재등록**에서 24시간 안에 한 번 쓸 수 있습니다.
 - **유일한 admin이 OTP를 잃었거나 `ENCRYPTION_KEY`가 바뀐 경우**: DB에서 admin의 OTP를 지우면 설정 토큰으로 다시 들어갈 수 있습니다.
   ```bash
   docker compose exec infra-guard python -c "from core.db import get_conn
@@ -76,7 +76,7 @@ docker compose up -d
   docker compose --profile tls up -d
   ```
   다른 프록시를 쓰는데 주소가 `http`로 보이면 `COOKIE_SECURE=1`을 설정합니다.
-  세션 쿠키는 브라우저 컴포넌트로 만들기 때문에 `HttpOnly`를 붙일 수 없습니다.
+  다른 프록시는 `Host` 헤더를 그대로 넘기거나 `X-Forwarded-Host`를 붙여야 합니다. 그렇지 않으면 로그인 같은 요청이 403으로 거부됩니다.
 
 ---
 
@@ -123,8 +123,9 @@ docker compose up -d
 
 이전 버전에서 올라올 때:
 
-- `.env`에 `ENCRYPTION_KEY`가 없으면 시작하지 않습니다. 월간 자동 수집에는 `LAW_OC_ID`가 필요합니다. 관리자의 마이페이지 키는 화면에서 직접 수집할 때만 씁니다.
-- 관리자 패널 → RAG 데이터 → **다시 만들기**를 한 번 실행하세요. 법령 목록이 [기본값](data/laws_registry.json)으로 되돌아가고 전부 새로 받습니다(관리 화면에서 추가·수정한 법령은 사라집니다).
+- `.env`에 `ENCRYPTION_KEY`가 없으면 시작하지 않습니다. 월간 자동 수집에는 `LAW_OC_ID`가 필요합니다. 관리자의 '내 계정' 키는 화면에서 직접 수집할 때만 씁니다.
+- **법령 수집** → **다시 만들기**를 한 번 실행하세요. 법령 목록이 [기본값](data/laws_registry.json)으로 되돌아가고 전부 새로 받습니다(관리 화면에서 추가·수정한 법령은 사라집니다). 직접 관리한 목록을 지키려면 **강제 재수집**을 실행하세요(조문 줄바꿈이 반영됩니다).
+- 화면이 Streamlit에서 새 웹 화면으로 바뀌었습니다. 다시 로그인해야 할 수 있고, 주소·포트·볼륨·`.env`는 그대로입니다.
 - 판례 검색에 `korean-law-mcp` 서비스와 `MCP_URL`이 필요합니다. compose를 따로 관리한다면 [docker-compose.yml](docker-compose.yml)을 참고해 추가하세요.
 - git URL로 빌드하면(OMV 등) `up`만으로는 다시 빌드하지 않습니다. `docker compose build --pull`(OMV의 **Pull and Build**) 뒤에 `up`을 실행하세요.
 - `/policy` 요청에는 `X-API-Key` 헤더가 필요합니다(n8n 설정 확인).
@@ -134,7 +135,7 @@ docker compose up -d
 
 ## 🛠 기술 스택
 
-- **Frontend**: Streamlit
+- **Web**: FastAPI + Jinja2 (서버 렌더링, 빌드 도구 없음)
 - **LLM**: Anthropic Claude (claude-sonnet-5-6)
 - **RAG**: ChromaDB + sentence-transformers
 - **법령 API**: 국가법령정보 공동활용 (open.law.go.kr)
@@ -144,7 +145,7 @@ docker compose up -d
 
 ## 🧪 검사
 
-외부 API 키 없이 실행됩니다.
+로컬 실행은 `python -m web` (화면 8501, API 8090)입니다. 검사는 외부 API 키 없이 실행됩니다.
 
 ```bash
 for t in critical security data accounts rag app deploy; do python -B test/test_$t.py; done

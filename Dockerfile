@@ -33,6 +33,7 @@ ENV TRANSFORMERS_CACHE=/app/.cache/huggingface
 ENV HF_HOME=/app/.cache/huggingface
 
 # 런타임 시스템 의존성 (폰트, lxml 등)
+# curl: compose healthcheck를 curl로 하는 배포(OMV)용
 # fonts-nanum: NanumGothic 한글 폰트 → /usr/share/fonts/truetype/nanum/
 # fonts-noto-cjk: Noto CJK (fallback)
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -41,6 +42,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         fonts-nanum \
         fonts-noto-cjk \
         fontconfig \
+        curl \
     && rm -rf /var/lib/apt/lists/* \
     && fc-cache -fv
 
@@ -49,12 +51,11 @@ COPY --from=builder /usr/local/lib/python3.13/site-packages /usr/local/lib/pytho
 COPY --from=builder /usr/local/bin /usr/local/bin
 
 # 앱 소스 복사
-COPY app/       ./app/
+COPY web/       ./web/
 COPY core/      ./core/
 COPY api/       ./api/
 COPY prompts/   ./prompts/
 COPY data/laws_registry.json ./data/laws_registry.json
-COPY .streamlit/config.toml ./.streamlit/config.toml
 COPY start.sh   ./start.sh
 
 # 데이터 디렉토리 생성 (볼륨 마운트 전 owner 설정)
@@ -64,16 +65,13 @@ RUN mkdir -p /app/db /app/data/chroma_db /app/.cache/huggingface
 EXPOSE 8501
 EXPOSE 8090
 
-# Streamlit 환경 설정
 ENV PYTHONUNBUFFERED=1
 ENV PYTHONDONTWRITEBYTECODE=1
 
 # Chroma는 컨테이너 내부 서버 하나만 파일을 연다 (docker exec 스크립트도 같은 서버 사용)
 ENV CHROMA_HOST=127.0.0.1
 ENV CHROMA_PORT=8000
-# 월간 법령 수집은 API 프로세스에서 (컨테이너 기동과 함께 시작)
-ENV SCHEDULER_IN_API=1
 
-# 실행: start.sh가 볼륨 소유자 권한으로 내려간 뒤 (chroma:8000 내부 전용 + uvicorn:8090 백그라운드 + streamlit:8501 포그라운드)
+# 실행: start.sh가 볼륨 소유자 권한으로 내려간 뒤 chroma(:8000 내부 전용)와 python -m web(:8501 화면 · :8090 API)
 RUN chmod +x /app/start.sh
 CMD ["/bin/sh", "/app/start.sh"]
