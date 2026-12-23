@@ -6,6 +6,8 @@ Claude tool_use 루프에서 호출되는 진입점.
   rag_search                → execute_rag_tool()    (ChromaDB)
   search_decisions          → execute_mcp_tool()    (korean-law MCP)
   get_decision_text         → execute_mcp_tool()    (korean-law MCP)
+
+MCP_URL이 있으면 별도 컨테이너의 HTTP 서버를, 없으면 로컬 stdio subprocess를 사용한다.
 """
 
 import json
@@ -13,11 +15,14 @@ import os
 import queue
 import shutil
 import subprocess
+import tempfile
 import sys
 import threading
 import time
 from pathlib import Path
 from typing import Any
+
+import requests
 
 # chroma_store는 실제 RAG 검색 시점에 지연 임포트
 
@@ -47,7 +52,7 @@ def _resolve_mcp_cmd() -> list[str]:
     MCP 서버 실행 커맨드 결정.
     우선순위:
       1. 로컬 build/index.js (node 직접 실행) — 빠르고 안정적
-      2. npx korean-law-mcp (폴백)
+      2. npx korean-law-mcp (폴백, 버전 고정 — Dockerfile.mcp와 같은 버전)
     """
     if _LOCAL_MCP_JS.exists():
         node = _resolve_node()
@@ -55,14 +60,23 @@ def _resolve_mcp_cmd() -> list[str]:
 
     # npx 폴백
     npx = shutil.which("npx") or shutil.which("npx.cmd") or "npx"
-    return [npx, "-y", "korean-law-mcp"]
+    return [npx, "-y", "korean-law-mcp@4.15.62"]
 
 
+_MCP_URL = os.environ.get("MCP_URL", "").strip()
 _MCP_CMD = _resolve_mcp_cmd()
-_MCP_ENV = {**os.environ, "LAW_OC": os.environ.get("LAW_OC_ID", "")}
+# 서드파티 프로세스에는 실행에 필요한 값만 넘긴다 (Claude 키·암호화 키 제외)
+_MCP_ENV = {
+    key: os.environ[key]
+    for key in ("PATH", "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA",
+                "SYSTEMROOT", "COMSPEC", "PATHEXT", "TEMP", "TMP")
+    if key in os.environ
+}
+_MCP_ENV["LAW_OC"] = os.environ.get("LAW_OC_ID", "")
 
 # MCP JSON-RPC 타임아웃 (초)
 _MCP_TIMEOUT = 30
+_MCP_INIT_TIMEOUT = 20
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -120,12 +134,12 @@ def execute_rag_tool(tool_input: dict) -> str:
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# MCP: korean-law stdio JSON-RPC
+# MCP: korean-law JSON-RPC (HTTP 또는 stdio)
 # ─────────────────────────────────────────────────────────────────────────────
 
 def execute_mcp_tool(tool_name: str, tool_input: dict, law_api_key: str = "") -> str:
     """
-    korean-law MCP 서버 subprocess 호출 (stdio JSON-RPC).
+    korean-law MCP 서버 호출. MCP_URL이 없으면 subprocess (stdio JSON-RPC).
 
     프로토콜:
       1. initialize  (capabilities 핸드셰이크)
@@ -134,17 +148,21 @@ def execute_mcp_tool(tool_name: str, tool_input: dict, law_api_key: str = "") ->
     """
     # law_api_key 우선순위: 인자 > 환경변수
     _effective_law_key = law_api_key.strip() or os.environ.get("LAW_OC_ID", "")
+    if _MCP_URL:
+        return _call_mcp_http(tool_name, tool_input, _effective_law_key)
+    errors = tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace")
     try:
         proc = subprocess.Popen(
             _MCP_CMD,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,  # 디버그용: stderr 캡처
+            stderr=errors,  # 파이프로 받으면 읽다가 멈추거나 버퍼가 차서 서버가 멈춘다
             env=_MCP_ENV,
             text=True,
             encoding="utf-8",
         )
     except FileNotFoundError:
+        errors.close()
         return (
             f"[ERROR] Node.js를 찾을 수 없습니다.\n"
             f"  시도한 커맨드: {_MCP_CMD}\n"
@@ -152,7 +170,7 @@ def execute_mcp_tool(tool_name: str, tool_input: dict, law_api_key: str = "") ->
         )
 
     try:
-        result_text = _run_mcp_session(proc, tool_name, tool_input, _effective_law_key)
+        result_text = _run_mcp_session(proc, tool_name, tool_input, _effective_law_key, errors)
     finally:
         try:
             proc.stdin.close()  # type: ignore[union-attr]
@@ -162,15 +180,46 @@ def execute_mcp_tool(tool_name: str, tool_input: dict, law_api_key: str = "") ->
             proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
             proc.kill()
+            proc.wait()
+        errors.close()
 
     return result_text
+
+
+def _call_mcp_http(tool_name: str, tool_input: dict, law_api_key: str) -> str:
+    """HTTP 모드 서버는 stateless — initialize 없이 POST 한 번으로 호출한다."""
+    headers = {"Accept": "application/json, text/event-stream"}
+    if law_api_key:
+        headers["x-law-oc"] = law_api_key
+    try:
+        resp = requests.post(
+            _MCP_URL,
+            json={
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {"name": tool_name, "arguments": tool_input},
+            },
+            headers=headers,
+            timeout=_MCP_TIMEOUT,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+    except (requests.RequestException, ValueError) as e:
+        # 예외 메시지에는 헤더 값(API 키)이 섞일 수 있어 종류만 남긴다
+        return f"[ERROR] MCP 서버 호출 실패: {type(e).__name__}"
+
+    if "error" in data:
+        return f"[ERROR] MCP tools/call 실패: {data['error']}"
+    return _extract_mcp_content(data.get("result", {}))
 
 
 def _run_mcp_session(
     proc: subprocess.Popen,
     tool_name: str,
     tool_input: dict,
-    law_api_key: str = "",
+    law_api_key: str,
+    errors,
 ) -> str:
     """
     MCP 세션 진행 (queue 기반 reader):
@@ -242,13 +291,11 @@ def _run_mcp_session(
             "clientInfo": {"name": "infra-guard", "version": "1.0"},
         },
     })
-    init_resp = recv_by_id(req_id, timeout=20)
+    init_resp = recv_by_id(req_id, timeout=_MCP_INIT_TIMEOUT)
     if init_resp is None:
         # stderr 일부 캡처해서 힌트 제공
-        try:
-            stderr_hint = proc.stderr.read(500) if proc.stderr else ""  # type: ignore[union-attr]
-        except Exception:
-            stderr_hint = ""
+        errors.seek(0)
+        stderr_hint = errors.read(500)
         return (
             "[ERROR] MCP initialize 응답 타임아웃\n"
             f"  커맨드: {_MCP_CMD}\n"
@@ -283,7 +330,9 @@ def _run_mcp_session(
 
 
 def _extract_mcp_content(result: Any) -> str:
-    """MCP tools/call 결과에서 텍스트 추출."""
+    """MCP tools/call 결과에서 텍스트 추출. 도구가 실패를 알리면 [ERROR]를 붙인다."""
+    if isinstance(result, dict) and result.get("isError"):
+        return f"[ERROR] {_extract_mcp_content({**result, 'isError': False})}"
     if isinstance(result, dict):
         content = result.get("content", [])
         if isinstance(content, list):

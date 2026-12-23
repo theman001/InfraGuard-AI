@@ -1,0 +1,65 @@
+name: test
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      # 검사는 임베딩 모델을 대역으로 바꿔 돌리므로 torch가 필요 없다
+      - name: Install dependencies
+        run: |
+          grep -v '^sentence-transformers' requirements.txt > "$RUNNER_TEMP/requirements.txt"
+          pip install -r "$RUNNER_TEMP/requirements.txt"
+      # test_integration.py · test_phase3.py · test_laws.py는 실제 API 키가 필요해 제외
+      - name: Run checks
+        run: |
+          failed=
+          for t in test_critical.py test_security.py test_data.py test_accounts.py test_rag.py test_app.py test_deploy.py; do
+            python -B "test/$t" || failed=1
+          done
+          test -z "$failed"
+
+  docker:
+    # 배포 대상(Radxa Rock 5)과 같은 arm64에서 이미지 빌드와 기동까지 확인한다. 이미지는 올리지 않는다.
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and start
+        run: |
+          key=$(python3 -c 'import base64, os; print(base64.urlsafe_b64encode(os.urandom(32)).decode())')
+          printf 'ENCRYPTION_KEY=%s\nPOLICY_API_KEY=ci-only-key\nADMIN_SETUP_TOKEN=ci-only-token\n' "$key" > .env
+          docker compose up -d --build --wait --wait-timeout 600
+      - name: Check the running stack
+        run: |
+          uid=$(docker compose exec -T infra-guard python -c "print(next(l for l in open('/proc/1/status') if l.startswith('Uid:')).split()[1])")
+          echo "PID 1 uid=$uid"
+          test "$uid" != 0
+          curl -fsS --retry 20 --retry-delay 3 --retry-all-errors \
+            -H 'X-API-Key: ci-only-key' -H 'Content-Type: application/json' \
+            -d '{"query":"개인정보"}' http://127.0.0.1:8090/api/policy/search
+          docker compose exec -T infra-guard python -c '
+          import socket, time
+          for _ in range(30):
+              try:
+                  socket.create_connection(("korean-law-mcp", 3000), 5)
+                  break
+              except OSError:
+                  time.sleep(2)
+          else:
+              raise SystemExit("MCP 서버에 접속할 수 없음")
+          '
+      - name: Logs
+        if: failure()
+        run: docker compose logs --no-color

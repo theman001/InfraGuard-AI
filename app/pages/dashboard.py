@@ -7,32 +7,20 @@ app/pages/dashboard.py — 자문 요청 메인 페이지
   하단:       결과 표시 + [보고서 저장]
 """
 
+import html
 import json
 
 import streamlit as st
 
-from app.components.auth import get_current_user, require_login, navigate
+from app.components.auth import get_current_user, require_login
+from app.components.result_view import render_result
 from core.advisor.claude_client import generate_advisory
-from core.advisor.gray_area import has_gray_area, format_gray_area_text
+from core.advisor.prompt_builder import TEMPLATE_FIELDS
 from core.models import (
     get_templates_by_user, get_template_by_id,
     create_template, update_template, delete_template,
-    get_reports_by_user, create_report,
-    get_report_by_id, get_user_api_keys,
+    get_reports_by_user, create_report, get_user_api_keys,
 )
-
-# 템플릿 항목 정의 (순서 유지)
-_TEMPLATE_FIELDS = [
-    ("size",          "회사 규모",         ["대기업", "중견기업", "중소기업", "스타트업"]),
-    ("sector",        "업종",              ["IT/소프트웨어", "금융/핀테크", "제조", "의료/헬스케어", "공공/공급망", "유통/이커머스", "기타"]),
-    ("cert",          "보유 인증",         ["없음", "ISMS-P", "ISO27001", "ISMS-P + ISO27001"]),
-    ("privacy",       "개인정보 처리",     ["처리", "처리 안 함"]),
-    ("employees",     "임직원 수",         ["50명 이하", "51~300명", "300명 초과"]),
-    ("privacy_scale", "개인정보 처리 규모",["1만명 미만", "1만~100만명", "100만명 초과"]),
-    ("overseas",      "해외 서비스",       ["없음", "있음"]),
-    ("listed",        "상장 여부",         ["비상장", "상장"]),
-    ("data_type",     "주요 데이터 유형",  ["개인정보", "민감정보", "기술자료", "복합"]),
-]
 
 _DASHBOARD_CSS = """
 <style>
@@ -70,30 +58,6 @@ _DASHBOARD_CSS = """
     font-weight: 500;
     margin: 0.15rem 0.1rem;
     border: 1px solid #cdd7ee;
-}
-.result-section-badge {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 22px;
-    height: 22px;
-    background: #1a3c6e;
-    color: #fff;
-    border-radius: 50%;
-    font-size: 0.72rem;
-    font-weight: 700;
-    margin-right: 0.4rem;
-    vertical-align: middle;
-}
-.result-header {
-    display: flex;
-    align-items: center;
-    font-size: 1rem;
-    font-weight: 600;
-    color: #1a1f2e;
-    margin: 1.25rem 0 0.5rem 0;
-    padding-bottom: 0.4rem;
-    border-bottom: 2px solid #e8edf5;
 }
 .save-success-box {
     background: #edf7ed;
@@ -187,10 +151,10 @@ def _render_template_panel(user: dict) -> None:
     if selected_template:
         items = json.loads(selected_template["items"])
         tag_html = ""
-        for key, label, _ in _TEMPLATE_FIELDS:
+        for key, label, _ in TEMPLATE_FIELDS:
             item = items.get(key, {})
             if item.get("enabled", True):
-                tag_html += f'<span class="tpl-tag">{label}: {item.get("value", "-")}</span>'
+                tag_html += f'<span class="tpl-tag">{label}: {html.escape(str(item.get("value", "-")))}</span>'
         if tag_html:
             st.markdown(tag_html, unsafe_allow_html=True)
             st.write("")
@@ -249,7 +213,7 @@ def _render_template_form(user: dict, mode: str, existing: dict | None) -> None:
     template_name = st.text_input("템플릿 이름", value=existing_name, key=f"tpl_name_{mode}")
 
     items: dict = {}
-    for key, label, choices in _TEMPLATE_FIELDS:
+    for key, label, choices in TEMPLATE_FIELDS:
         ex = existing_items.get(key, {})
         enabled_default = ex.get("enabled", True)
         value_default = ex.get("value", choices[0])
@@ -336,11 +300,10 @@ def _render_request_form(user: dict) -> None:
                     if v.get("enabled", True)
                 }
 
-        reports = get_reports_by_user(user["id"])
         history_list = [
             {"id": r["id"], "summary": r["summary"] or ""}
-            for r in reports
-        ][-100:]
+            for r in get_reports_by_user(user["id"], limit=100)
+        ]
 
         history_mode = st.session_state.get("history_mode", "OFF")
 
@@ -380,75 +343,7 @@ def _render_result(user: dict) -> None:
     result: dict = st.session_state["advisor_result"]
 
     st.subheader("자문 결과")
-
-    # 요청 요약
-    summary = result.get("summary", "")
-    if summary:
-        st.info(f"**요청 요약:** {summary}")
-
-    # 1. 적용 법령
-    laws = result.get("applicable_laws", [])
-    st.markdown(
-        '<div class="result-header"><span class="result-section-badge">1</span>적용 법령</div>',
-        unsafe_allow_html=True,
-    )
-    if laws:
-        for law in laws:
-            with st.expander(f"{law.get('law_name', '')} {law.get('article', '')}", expanded=True):
-                st.write(law.get("content", ""))
-    else:
-        st.caption("해당 법령 없음")
-
-    # 2. 관련 판례
-    precs = result.get("precedents", [])
-    st.markdown(
-        '<div class="result-header"><span class="result-section-badge">2</span>관련 판례</div>',
-        unsafe_allow_html=True,
-    )
-    if precs:
-        for p in precs:
-            with st.expander(p.get("case_no", "판례"), expanded=False):
-                st.write(f"**판결 요지:** {p.get('summary', '')}")
-                st.write(f"**관련성:** {p.get('relevance', '')}")
-    else:
-        st.caption("관련 판례 없음")
-
-    # 3. 결론
-    conclusion = result.get("conclusion", "")
-    st.markdown(
-        '<div class="result-header"><span class="result-section-badge">3</span>결론</div>',
-        unsafe_allow_html=True,
-    )
-    if conclusion:
-        st.markdown(conclusion)
-    else:
-        st.caption("-")
-
-    # 4. 회색지대
-    if has_gray_area(result):
-        st.markdown(
-            '<div class="result-header"><span class="result-section-badge" style="background:#e67e22;">⚠</span>불확실 영역</div>',
-            unsafe_allow_html=True,
-        )
-        st.warning(format_gray_area_text(result))
-
-    # 5. 유사 과거 요청
-    similar_ids: list = result.get("similar_history", [])
-    if similar_ids:
-        st.markdown(
-            '<div class="result-header"><span class="result-section-badge">5</span>유사 과거 요청</div>',
-            unsafe_allow_html=True,
-        )
-        reports_map = {r["id"]: r for r in get_reports_by_user(user["id"])}
-        for rid in similar_ids:
-            r = reports_map.get(rid)
-            if r:
-                date = r["created_at"][:10]
-                summary = r["summary"] or "(요약 없음)"
-                if st.button(f"📄 {date} — {summary}", key=f"sim_{rid}"):
-                    st.session_state["page"] = "history"
-                    st.session_state["view_report_id"] = rid
-                    st.rerun()
+    render_result(user, result)
 
     st.divider()
 

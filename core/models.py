@@ -5,9 +5,14 @@ law_registry: 관리자가 MST ID를 직접 수정/추가/삭제 가능
   - 수정된 MST ID는 다음 스케줄러 실행 시 자동 반영
 """
 
+import hashlib
+import re
+import secrets
 import sqlite3
+import time
 from dataclasses import dataclass
 from typing import Optional
+from core.crypto import decrypt_key, encrypt_key
 from core.db import get_conn
 
 
@@ -92,7 +97,7 @@ def add_law(law_name: str, mst_id: str, law_type: str = None,
             """,
             (law_name, mst_id, law_type, category, sector, cert),
         )
-        return get_law_by_id(cursor.lastrowid)
+    return get_law_by_id(cursor.lastrowid)  # commit 뒤에 읽어야 보인다
 
 
 def update_law(law_id: int, law_name: str = None, mst_id: str = None,
@@ -155,10 +160,18 @@ def update_effective_date(mst_id: str, effective_date: str) -> None:
 
 # ── users CRUD ────────────────────────────────────────────────────────────────
 
+def _user_dict(row) -> dict:
+    """users 행 → dict. OTP 시크릿은 DB에는 암호문, 코드에서는 원문."""
+    user = dict(row)
+    if user.get("totp_secret"):
+        user["totp_secret"] = decrypt_key(user["totp_secret"])
+    return user
+
+
 def get_user_by_username(username: str) -> Optional[dict]:
     with get_conn() as conn:
         row = conn.execute("SELECT * FROM users WHERE username = ?", (username,)).fetchone()
-    return dict(row) if row else None
+    return _user_dict(row) if row else None
 
 
 def get_all_users() -> list[dict]:
@@ -169,37 +182,101 @@ def get_all_users() -> list[dict]:
     return [dict(r) for r in rows]
 
 
+USERNAME_RE = re.compile(r"[A-Za-z0-9_]{3,32}")
+_ENROL_HOURS = 24
+
+
 def create_user(username: str, totp_secret: str) -> dict:
-    """회원가입 완료 시 호출 — OTP 검증 후 계정 생성 (즉시 active)"""
+    """회원가입 완료 시 호출 — OTP 검증 후 계정 생성 (관리자 승인 전까지 pending)"""
+    if not USERNAME_RE.fullmatch(username):
+        raise ValueError("아이디는 영문·숫자·밑줄 3~32자여야 합니다.")
     with get_conn() as conn:
         cursor = conn.execute(
-            "INSERT INTO users (username, role, status, totp_secret, totp_enabled) VALUES (?, 'user', 'active', ?, 1)",
-            (username, totp_secret),
+            "INSERT INTO users (username, role, status, totp_secret, totp_enabled) VALUES (?, 'user', 'pending', ?, 1)",
+            (username, encrypt_key(totp_secret)),
         )
         row = conn.execute("SELECT * FROM users WHERE id = ?", (cursor.lastrowid,)).fetchone()
-    return dict(row)
+    return _user_dict(row)
 
 
 def update_user_status(user_id: int, status: str) -> None:
     with get_conn() as conn:
         conn.execute("UPDATE users SET status = ? WHERE id = ?", (status, user_id))
+        if status != "active":  # 재활성화해도 옛 세션이 되살아나지 않게
+            conn.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
 
 
 def update_user_totp(username: str, totp_secret: str, totp_enabled: int) -> None:
     with get_conn() as conn:
         conn.execute(
-            "UPDATE users SET totp_secret = ?, totp_enabled = ? WHERE username = ?",
-            (totp_secret, totp_enabled, username),
+            "UPDATE users SET totp_secret = ?, totp_enabled = ?, last_otp_step = NULL, "
+            "enrol_code_hash = NULL, enrol_expires = NULL WHERE username = ?",
+            (encrypt_key(totp_secret) if totp_secret else None, totp_enabled, username),
         )
 
 
-def reset_user_otp(user_id: int) -> None:
-    """OTP 초기화 — 다음 로그인 시 재등록 필요"""
+def reset_user_otp(user_id: int) -> str:
+    """
+    OTP 초기화. 세션을 끊고, 본인이 다시 등록할 때 쓸 1회용 코드를 반환한다.
+    코드는 해시만 저장하며 _ENROL_HOURS 뒤 만료된다.
+    """
+    code = secrets.token_urlsafe(9)
     with get_conn() as conn:
         conn.execute(
-            "UPDATE users SET totp_secret = NULL, totp_enabled = 0 WHERE id = ?",
-            (user_id,),
+            "UPDATE users SET totp_secret = NULL, totp_enabled = 0, "
+            "enrol_code_hash = ?, enrol_expires = ? WHERE id = ?",
+            (_token_hash(code), int(time.time()) + _ENROL_HOURS * 3600, user_id),
         )
+        conn.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
+    return code
+
+
+def has_enrol_code(username: str, code: str) -> bool:
+    """재등록 코드가 이 계정의 것이고 아직 유효한가."""
+    with get_conn() as conn:
+        return conn.execute(
+            "SELECT 1 FROM users WHERE username = ? AND enrol_code_hash = ? AND enrol_expires > ?",
+            (username, _token_hash(code), int(time.time())),
+        ).fetchone() is not None
+
+
+def consume_otp_step(user_id: int, step: int) -> bool:
+    """OTP 구간을 사용 처리. 이미 쓴 구간이거나 그보다 이전이면 False."""
+    with get_conn() as conn:
+        cursor = conn.execute(
+            "UPDATE users SET last_otp_step = ? WHERE id = ? AND COALESCE(last_otp_step, 0) < ?",
+            (step, user_id, step),
+        )
+    return cursor.rowcount == 1
+
+
+def register_login_attempt(username: str) -> int:
+    """
+    OTP 검증 전에 시도를 기록한다 (동시 요청도 한도를 넘지 못하게).
+    잠겨 있으면 남은 초, 아니면 0. 5번째부터 잠금이 1·2·4…분으로 늘고 1시간에서 멈춘다.
+    성공하면 clear_login_attempts, 하루 동안 시도가 없으면 초기화.
+    """
+    now = int(time.time())
+    with get_conn() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute("DELETE FROM login_attempts WHERE last_at < ?", (now - 86400,))
+        row = conn.execute(
+            "SELECT failures, locked_until FROM login_attempts WHERE username = ?", (username,)
+        ).fetchone()
+        if row and row["locked_until"] > now:
+            return row["locked_until"] - now
+        failures = (row["failures"] if row else 0) + 1
+        lock = min(60 * 2 ** (failures - 5), 3600) if failures >= 5 else 0
+        conn.execute(
+            "INSERT OR REPLACE INTO login_attempts (username, failures, locked_until, last_at) VALUES (?, ?, ?, ?)",
+            (username, failures, now + lock, now),
+        )
+    return 0
+
+
+def clear_login_attempts(username: str) -> None:
+    with get_conn() as conn:
+        conn.execute("DELETE FROM login_attempts WHERE username = ?", (username,))
 
 
 def update_user_role(user_id: int, role: str) -> None:
@@ -211,6 +288,7 @@ def update_user_role(user_id: int, role: str) -> None:
 def delete_user(user_id: int) -> None:
     """사용자 삭제 (연결된 보고서·템플릿도 함께 삭제)."""
     with get_conn() as conn:
+        conn.execute("DELETE FROM sessions  WHERE user_id = ?", (user_id,))
         conn.execute("DELETE FROM reports   WHERE user_id = ?", (user_id,))
         conn.execute("DELETE FROM templates WHERE user_id = ?", (user_id,))
         conn.execute("DELETE FROM users     WHERE id = ?",      (user_id,))
@@ -221,7 +299,6 @@ def get_user_api_keys(user_id: int) -> dict:
     사용자의 암호화된 API 키를 복호화해서 반환.
     Returns: {"law_api_key": str, "llm_api_key": str}  (없으면 빈 문자열)
     """
-    from core.crypto import decrypt_key
     with get_conn() as conn:
         row = conn.execute(
             "SELECT law_api_key, llm_api_key FROM users WHERE id = ?", (user_id,)
@@ -243,7 +320,6 @@ def update_user_api_keys(
     사용자의 API 키를 암호화해서 저장.
     None인 값은 변경하지 않음. 빈 문자열("")은 키를 삭제 처리.
     """
-    from core.crypto import encrypt_key
     with get_conn() as conn:
         if law_api_key is not None:
             conn.execute(
@@ -309,13 +385,47 @@ def delete_template(template_id: int, delete_reports: bool = False) -> None:
 
 # ── reports CRUD ──────────────────────────────────────────────────────────────
 
-def get_reports_by_user(user_id: int) -> list[dict]:
+def get_reports_by_user(user_id: int, limit: int | None = None) -> list[dict]:
+    """최신순."""
     with get_conn() as conn:
         rows = conn.execute(
-            "SELECT * FROM reports WHERE user_id = ? ORDER BY created_at DESC",
-            (user_id,),
+            "SELECT * FROM reports WHERE user_id = ? ORDER BY created_at DESC, id DESC LIMIT ?",
+            (user_id, -1 if limit is None else limit),
         ).fetchall()
     return [dict(r) for r in rows]
+
+
+def search_reports(user_id: int, *, keyword: str = "", date_from=None, date_to=None,
+                   gray_only: bool = False, limit: int = 20, offset: int = 0) -> tuple[list[dict], int]:
+    """
+    이력 목록용 조회. 결과 본문(result)은 가져오지 않는다.
+
+    Returns:
+        (최신순 행 {id, created_at, summary, template_snapshot, gray}, 조건에 맞는 전체 건수)
+    """
+    gray = ("CASE WHEN json_valid(result) THEN "
+            "COALESCE(json_array_length(result, '$.gray_areas'), 0) > 0 ELSE 0 END")
+    where, params = ["user_id = ?"], [user_id]
+    if keyword:
+        where.append("(instr(lower(COALESCE(summary, '')), ?) OR instr(lower(COALESCE(prompt, '')), ?))")
+        params += [keyword.lower()] * 2
+    if date_from:
+        where.append("substr(created_at, 1, 10) >= ?")
+        params.append(str(date_from))
+    if date_to:
+        where.append("substr(created_at, 1, 10) <= ?")
+        params.append(str(date_to))
+    if gray_only:
+        where.append(gray)
+    clause = " AND ".join(where)  # 조각은 모두 위의 고정 문자열, 값은 params
+    with get_conn() as conn:
+        total = conn.execute(f"SELECT COUNT(*) FROM reports WHERE {clause}", params).fetchone()[0]
+        rows = conn.execute(
+            f"SELECT id, created_at, summary, template_snapshot, {gray} AS gray FROM reports "
+            f"WHERE {clause} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
+            [*params, limit, offset],
+        ).fetchall()
+    return [dict(r) for r in rows], total
 
 
 def get_report_by_id(report_id: int) -> Optional[dict]:
@@ -345,12 +455,17 @@ def delete_report(report_id: int) -> None:
 
 # ── 세션 토큰 ─────────────────────────────────────────────────────────────────
 
+def _token_hash(token: str) -> str:
+    """DB에는 토큰 해시만 둔다 (DB가 유출돼도 세션을 가져갈 수 없게)."""
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
 def create_session_token(user_id: int, token: str, expires_at: str) -> None:
     """로그인 시 세션 토큰 DB 저장."""
     with get_conn() as conn:
         conn.execute(
             "INSERT OR REPLACE INTO sessions (token, user_id, expires_at) VALUES (?, ?, ?)",
-            (token, user_id, expires_at),
+            (_token_hash(token), user_id, expires_at),
         )
 
 
@@ -366,7 +481,7 @@ def get_session_user(token: str) -> Optional[dict]:
               AND s.expires_at > datetime('now','localtime')
               AND u.status = 'active'
             """,
-            (token,),
+            (_token_hash(token),),
         ).fetchone()
     return dict(row) if row else None
 
@@ -374,7 +489,7 @@ def get_session_user(token: str) -> Optional[dict]:
 def delete_session_token(token: str) -> None:
     """로그아웃 시 토큰 삭제."""
     with get_conn() as conn:
-        conn.execute("DELETE FROM sessions WHERE token = ?", (token,))
+        conn.execute("DELETE FROM sessions WHERE token = ?", (_token_hash(token),))
 
 
 def purge_expired_sessions() -> None:

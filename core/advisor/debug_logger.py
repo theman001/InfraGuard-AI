@@ -5,7 +5,7 @@ core/advisor/debug_logger.py — Claude API 호출 디버그 로거 (개발용)
   - 자문 1건 = 1개 JSON 라인
   - tool_use 루프 전체 추적 포함
 
-비활성화: .env에 CLAUDE_DEBUG=0 설정 (기본 활성화)
+기본은 꺼짐. .env에 CLAUDE_DEBUG=1이면 기록한다 (질문 원문이 파일에 남으므로 개발할 때만).
 """
 
 import json
@@ -17,11 +17,7 @@ from pathlib import Path
 logger = logging.getLogger(__name__)
 
 _LOG_PATH = Path(__file__).parent.parent.parent / "data" / "claude_debug.jsonl"
-_ENABLED = os.environ.get("CLAUDE_DEBUG", "1") != "0"
-
-
-def is_enabled() -> bool:
-    return _ENABLED
+_ENABLED = os.environ.get("CLAUDE_DEBUG") == "1"
 
 
 def log_session(session: dict) -> None:
@@ -90,11 +86,11 @@ def new_session(user_query: str, history_mode: str, template_used: bool) -> dict
 
 def record_iteration(session: dict, iteration: int, response, tools_called: list[dict]) -> None:
     """한 iteration 결과를 session에 기록."""
-    usage = getattr(response, "usage", None)
-    input_tokens  = getattr(usage, "input_tokens",                  0) if usage else 0
-    output_tokens = getattr(usage, "output_tokens",                 0) if usage else 0
-    cache_create  = getattr(usage, "cache_creation_input_tokens",   0) if usage else 0
-    cache_read    = getattr(usage, "cache_read_input_tokens",       0) if usage else 0
+    usage = getattr(response, "usage", None)  # 토큰 값은 null일 수 있다
+    input_tokens  = (getattr(usage, "input_tokens",                  0) if usage else 0) or 0
+    output_tokens = (getattr(usage, "output_tokens",                 0) if usage else 0) or 0
+    cache_create  = (getattr(usage, "cache_creation_input_tokens",   0) if usage else 0) or 0
+    cache_read    = (getattr(usage, "cache_read_input_tokens",       0) if usage else 0) or 0
 
     session["iterations"].append({
         "iteration":      iteration,

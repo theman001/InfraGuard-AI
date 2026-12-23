@@ -93,6 +93,7 @@ def parse_chunks(
             continue
 
         no_tag    = unit.find("조문번호")
+        branch_tag = unit.find("조문가지번호")  # 제7조의2의 "2"
         title_tag = unit.find("조문제목")
         date_tag  = unit.find("조문시행일자")
 
@@ -103,10 +104,12 @@ def parse_chunks(
         if not article_no:
             continue
 
+        branch = branch_tag.text.strip() if branch_tag else ""
+        suffix = f"의{branch}" if branch and branch != "0" else ""
+        article_label = f"제{article_no}조{suffix}"
+        article_no += suffix
         if article_title:
-            article_label = f"제{article_no}조({article_title})"
-        else:
-            article_label = f"제{article_no}조"
+            article_label += f"({article_title})"
 
         full_text = _build_full_text(unit)
         if not full_text.strip():

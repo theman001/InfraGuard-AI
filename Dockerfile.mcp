@@ -1,0 +1,7 @@
+# korean-law-mcp (https://github.com/chrisryugj/korean-law-mcp) — 판례 검색용 HTTP 서버
+FROM node:22-slim
+
+RUN npm install -g --ignore-scripts --omit=dev korean-law-mcp@4.15.62
+
+USER node
+CMD ["korean-law-mcp", "--mode", "http", "--port", "3000"]

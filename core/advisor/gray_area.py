@@ -25,15 +25,3 @@ def format_gray_area_text(result: dict) -> str:
     for area in areas:
         lines.append(f"• {area}")
     return "\n".join(lines)
-
-
-def is_blocked(result: dict) -> bool:
-    """
-    Case 8 (관련 법령 없음) 에 해당하면 True.
-    conclusion 생성이 중단된 케이스 감지용.
-    """
-    areas: list[str] = result.get("gray_areas", [])
-    for area in areas:
-        if "법령을 찾지 못" in area or "Case 8" in area or "관련 법령 없음" in area:
-            return True
-    return False

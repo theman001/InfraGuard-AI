@@ -4,6 +4,8 @@ app/main.py — Streamlit 앱 진입점
 실행: streamlit run app/main.py
 """
 
+import html
+import os
 import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent))
@@ -217,7 +219,8 @@ st.session_state["_cookie_manager"] = _cookie_mgr
 if "initialized" not in st.session_state:
     init_db()
     ensure_admin_exists()
-    start_scheduler()
+    if os.environ.get("SCHEDULER_IN_API") != "1":  # Docker에서는 API 프로세스가 맡는다
+        start_scheduler()
     from core.models import purge_expired_sessions
     purge_expired_sessions()
     st.session_state["initialized"] = True
@@ -254,8 +257,8 @@ with st.sidebar:
     # 사용자 정보
     st.markdown(f"""
     <div class="sidebar-user-info">
-      <div class="uname">⚖️ {user['username']}</div>
-      <div class="urole">{user['role']}</div>
+      <div class="uname">⚖️ {html.escape(user['username'])}</div>
+      <div class="urole">{html.escape(user['role'])}</div>
     </div>
     """, unsafe_allow_html=True)
     st.divider()

@@ -3,7 +3,7 @@ FROM python:3.13-slim AS builder
 
 WORKDIR /app
 
-# 시스템 의존성 (reportlab 폰트/렌더링, chromadb 빌드)
+# 시스템 의존성 (휠이 없는 패키지 빌드용)
 RUN apt-get update && apt-get install -y --no-install-recommends \
         gcc \
         g++ \
@@ -12,13 +12,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         libxslt1-dev \
         zlib1g-dev \
         pkg-config \
-        libcairo2-dev \
     && rm -rf /var/lib/apt/lists/*
 
 # 의존성 먼저 설치 (레이어 캐시 활용)
-COPY requirements.txt .
+# 고정 버전(requirements.lock). torch는 CUDA 없는 CPU 빌드를 먼저 설치한다.
+COPY requirements.lock .
 RUN pip install --no-cache-dir --upgrade pip \
-    && pip install --no-cache-dir -r requirements.txt
+    && pip install --no-cache-dir --no-deps --index-url https://download.pytorch.org/whl/cpu \
+        "$(grep -E '^torch==' requirements.lock)" \
+    && pip install --no-cache-dir -r requirements.lock
 
 
 # ── 런타임 스테이지 ────────────────────────────────────────────────────────────
@@ -66,6 +68,12 @@ EXPOSE 8090
 ENV PYTHONUNBUFFERED=1
 ENV PYTHONDONTWRITEBYTECODE=1
 
-# 실행 (uvicorn:8000 백그라운드 + streamlit:8501 포그라운드)
+# Chroma는 컨테이너 내부 서버 하나만 파일을 연다 (docker exec 스크립트도 같은 서버 사용)
+ENV CHROMA_HOST=127.0.0.1
+ENV CHROMA_PORT=8000
+# 월간 법령 수집은 API 프로세스에서 (컨테이너 기동과 함께 시작)
+ENV SCHEDULER_IN_API=1
+
+# 실행: start.sh가 볼륨 소유자 권한으로 내려간 뒤 (chroma:8000 내부 전용 + uvicorn:8090 백그라운드 + streamlit:8501 포그라운드)
 RUN chmod +x /app/start.sh
 CMD ["/bin/sh", "/app/start.sh"]

@@ -50,12 +50,6 @@ def load_prompt(filename: str) -> str:
     return content
 
 
-def reload_prompt(filename: str) -> str:
-    """캐시를 무효화하고 파일을 다시 읽음 (런타임 수정 반영용)."""
-    _prompt_cache.pop(filename, None)
-    return load_prompt(filename)
-
-
 def load_tools(*filenames: str, with_cache_control: bool = True) -> list[dict]:
     """
     prompts/tools/ 디렉토리에서 tool 정의 JSON 파일을 읽어 반환.
@@ -91,11 +85,21 @@ def load_tools(*filenames: str, with_cache_control: bool = True) -> list[dict]:
     return tools
 
 
-def reload_tools(*filenames: str) -> list[dict]:
-    """툴 캐시를 무효화하고 파일을 다시 읽음."""
-    for filename in filenames:
-        _tools_cache.pop(filename, None)
-    return load_tools(*filenames)
+# ─────────────────────────────────────────────────────────────────────────────
+# 회사 컨텍스트 템플릿 항목 — 대시보드 폼과 프롬프트가 함께 쓴다 (순서 유지)
+# ─────────────────────────────────────────────────────────────────────────────
+
+TEMPLATE_FIELDS = [
+    ("size",          "회사 규모",         ["대기업", "중견기업", "중소기업", "스타트업"]),
+    ("sector",        "업종",              ["IT/소프트웨어", "금융/핀테크", "제조", "의료/헬스케어", "공공/공급망", "유통/이커머스", "기타"]),
+    ("cert",          "보유 인증",         ["없음", "ISMS-P", "ISO27001", "ISMS-P + ISO27001"]),
+    ("privacy",       "개인정보 처리",     ["처리", "처리 안 함"]),
+    ("employees",     "임직원 수",         ["50명 이하", "51~300명", "300명 초과"]),
+    ("privacy_scale", "개인정보 처리 규모",["1만명 미만", "1만~100만명", "100만명 초과"]),
+    ("overseas",      "해외 서비스",       ["없음", "있음"]),
+    ("listed",        "상장 여부",         ["비상장", "상장"]),
+    ("data_type",     "주요 데이터 유형",  ["개인정보", "민감정보", "기술자료", "복합"]),
+]
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -119,7 +123,7 @@ def build_user_prompt(
                       항목값이 None이거나 "사용 안함"이면 해당 줄 제외.
         env_context:  현재 상황 서술 (자유 텍스트)
         user_query:   자문 요청 본문
-        history_list: [{id, summary}, ...] 최근 최대 100건
+        history_list: [{id, summary}, ...] 최신순
         history_mode: "ON" | "OFF"
 
     Returns:
@@ -130,21 +134,11 @@ def build_user_prompt(
     # ── 회사 컨텍스트 (템플릿) ────────────────────────────────────────────────
     if template:
         ctx_lines: list[str] = []
-        _field_labels = {
-            "size":      "회사 규모",
-            "sector":    "업종",
-            "cert":      "보유 인증",
-            "privacy":   "개인정보 처리",
-            "employees": "임직원 수",
-        }
-        for key, label in _field_labels.items():
+        labels = {key: label for key, label, _ in TEMPLATE_FIELDS}
+        for key in [*labels, *(k for k in template if k not in labels)]:
             val = template.get(key)
-            if val and str(val).strip() and str(val).strip() != "사용 안함":
-                ctx_lines.append(f"{label}: {val}")
-        # 추가 커스텀 항목
-        for key, val in template.items():
-            if key not in _field_labels and val and str(val).strip() != "사용 안함":
-                ctx_lines.append(f"{key}: {val}")
+            if val and str(val).strip() not in ("", "사용 안함"):
+                ctx_lines.append(f"{labels.get(key, key)}: {val}")
 
         if ctx_lines:
             parts.append("[회사 컨텍스트]\n" + "\n".join(ctx_lines))
@@ -157,7 +151,7 @@ def build_user_prompt(
     parts.append(f"[자문 요청]\n{user_query.strip()}")
 
     # ── 과거 자문 히스토리 ───────────────────────────────────────────────────
-    recent = history_list[-100:]  # 최근 100건
+    recent = history_list[:100]  # 최근 100건
     if recent:
         history_lines = [f"history_mode: {history_mode}"]
         for item in recent:

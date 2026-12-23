@@ -3,8 +3,7 @@ app/components/pdf_export.py — 법률 자문 보고서 PDF 생성
 
 generate_report_pdf(report, result) → bytes
 
-ReportLab Platypus 직접 사용 (xhtml2pdf 우회 — 한글 폰트 완전 제어).
-의존: reportlab (xhtml2pdf 설치 시 자동 포함)
+ReportLab Platypus 직접 사용 (한글 폰트 완전 제어).
 """
 
 import io
@@ -164,13 +163,20 @@ def _md(text) -> str:
     return t
 
 
+def _para(raw, style, prefix: str = "") -> Paragraph:
+    """마크다운으로 그린다. 태그가 어긋나 ReportLab이 거부하면 원문 그대로 그린다."""
+    try:
+        return Paragraph(prefix + _md(raw), style)
+    except ValueError:
+        return Paragraph(prefix + _safe(raw), style)
+
+
 def _md_paragraphs(text, style) -> list:
     """
     마크다운 텍스트를 단락별로 분리해 Paragraph 리스트로 반환.
     - 빈 줄로 단락 구분
     - '- ' / '* ' 로 시작하는 줄은 bullet 처리
     """
-    from reportlab.platypus import Paragraph as _Para
     bullet_style = ParagraphStyle(
         "bullet_md", parent=style, leftIndent=12, bulletIndent=0, spaceAfter=2,
     )
@@ -183,10 +189,10 @@ def _md_paragraphs(text, style) -> list:
                 continue
             if _re.match(r"^[-*•]\s+", stripped):
                 content = _re.sub(r"^[-*•]\s+", "", stripped)
-                elems.append(_Para(f"• {_md(content)}", bullet_style))
+                elems.append(_para(content, bullet_style, "• "))
             else:
-                elems.append(_Para(_md(stripped), style))
-    return elems or [_Para("", style)]
+                elems.append(_para(stripped, style))
+    return elems or [Paragraph("", style)]
 
 
 _CARD_INDENT = 9  # 카드 leftPadding과 동일 (포인트)
@@ -196,7 +202,7 @@ def _card(title: str, body_lines: list[str], s: dict) -> list:
     """테두리 카드 블록 — 제목 행 + 본문을 각 행으로 분리해 페이지 분할 허용."""
     elems = []
     # 제목 카드
-    title_tbl = Table([[Paragraph(title, s["card_title"])]], colWidths=[155 * mm])
+    title_tbl = Table([[_para(title, s["card_title"])]], colWidths=[155 * mm])
     title_tbl.setStyle(TableStyle([
         ("BOX",        (0, 0), (-1, -1), 0.5, colors.HexColor("#dde3ed")),
         ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#eef3fa")),
@@ -237,7 +243,7 @@ def _warn_card(lines: list[str], s: dict) -> list:
     ]))
     elems.append(header_tbl)
     for line in lines:
-        elems.append(Paragraph(f"• {_md(line)}", s["warn_body"]))
+        elems.append(_para(line, s["warn_body"], "• "))
     elems.append(Paragraph("위 사유로 인해 외부 법률 전문가 자문을 권고합니다.", s["warn_body"]))
     elems.append(Spacer(1, 6))
     return elems
@@ -302,13 +308,16 @@ def generate_report_pdf(report: dict, result: dict) -> bytes:
     # ── 요약 ────────────────────────────────────────────────────────────────
     summary = result.get("summary") or report.get("summary") or ""
     story += _summary_card(summary, s)
+    if failed := result.get("failed_searches"):
+        story.append(Paragraph(f"※ {_safe('·'.join(failed))} 검색에 실패한 적이 있어 "
+                               "결과에 빠진 내용이 있을 수 있습니다.", s["small"]))
 
     # ── 1. 적용 법령 ─────────────────────────────────────────────────────────
     story.append(Paragraph("1. 적용 법령", s["h2"]))
     laws = result.get("applicable_laws", [])
     if laws:
         for law in laws:
-            title = _md(f"{law.get('law_name','')}  {law.get('article','')}")
+            title = f"{law.get('law_name','')}  {law.get('article','')}"
             content = law.get("content", "")
             story += _card(title, [content], s)
     else:
@@ -324,7 +333,7 @@ def generate_report_pdf(report: dict, result: dict) -> bytes:
                 lines.append(f"**판결 요지:** {p['summary']}")
             if p.get("relevance"):
                 lines.append(f"**관련성:** {p['relevance']}")
-            story += _card(_md(p.get("case_no", "판례")), lines, s)
+            story += _card(p.get("case_no") or "판례", lines, s)
     else:
         story.append(Paragraph("관련 판례 없음", s["small"]))
 

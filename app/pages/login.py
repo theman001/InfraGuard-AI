@@ -3,17 +3,20 @@ app/pages/login.py — 로그인 / 회원가입 UI
 
 로그인 탭:
   - 아이디 + OTP 입력
-  - admin 최초 로그인(totp_enabled=False) 시 OTP 필드 숨김
+  - admin 최초 로그인(totp_enabled=False) 시 OTP 대신 설정 토큰 입력
 
 회원가입 탭 (2단계):
   Step 1: 아이디 입력 + 중복 확인
-  Step 2: QR 코드 표시 → OTP 검증 → 계정 생성
+  Step 2: QR 코드 표시 → OTP 검증 → 계정 생성 (관리자 승인 전까지 pending)
 """
 
+import sqlite3
+
 import streamlit as st
-from app.components.auth import login_with_otp, login_admin_first, navigate
-from core.auth import generate_totp_secret, generate_qr_code, verify_otp
-from core.models import get_user_by_username, create_user
+from app.components.auth import login_with_otp, login_admin_first, check_enrol_code
+from app.components.otp_setup import otp_setup
+from core.auth import generate_totp_secret
+from core.models import USERNAME_RE, get_user_by_username, create_user, has_enrol_code, update_user_totp
 
 
 _LOGIN_CSS = """
@@ -82,13 +85,16 @@ def render() -> None:
 
         st.markdown('<div class="login-card">', unsafe_allow_html=True)
 
-        tab_login, tab_register = st.tabs(["로그인", "회원가입"])
+        tab_login, tab_register, tab_reenrol = st.tabs(["로그인", "회원가입", "OTP 재등록"])
 
         with tab_login:
             _render_login()
 
         with tab_register:
             _render_register()
+
+        with tab_reenrol:
+            _render_reenrol()
 
         st.markdown('</div>', unsafe_allow_html=True)
 
@@ -110,11 +116,12 @@ def _render_login() -> None:
             is_admin_first = True
 
     if is_admin_first:
-        st.info("관리자 최초 로그인입니다. OTP 등록 후 이용 가능합니다.")
+        st.info("관리자 최초 로그인입니다. 서버 로그(또는 ADMIN_SETUP_TOKEN)의 설정 토큰을 입력하세요.")
+        setup_token = st.text_input("설정 토큰", type="password", key="login_setup_token")
         if st.button("관리자 최초 로그인", type="primary", key="btn_admin_first", use_container_width=True):
-            ok, msg = login_admin_first(username)
+            ok, msg = login_admin_first(username, setup_token)
             if ok:
-                for key in ("login_username", "login_otp"):
+                for key in ("login_username", "login_otp", "login_setup_token"):
                     st.session_state.pop(key, None)
                 st.rerun()
             else:
@@ -148,17 +155,14 @@ def _render_register() -> None:
 
 
 def _register_step1() -> None:
-    st.caption("사용할 아이디를 입력하세요. (3자 이상)")
-    username = st.text_input("아이디", key="reg_username", placeholder="영문/숫자 3자 이상")
+    st.caption("사용할 아이디를 입력하세요. (영문·숫자·밑줄 3~32자)")
+    username = st.text_input("아이디", key="reg_username", placeholder="영문/숫자/밑줄 3~32자")
 
     st.write("")
     if st.button("다음 →", type="primary", key="btn_reg_next", use_container_width=True):
         username = username.strip()
-        if not username:
-            st.error("아이디를 입력하세요.")
-            return
-        if len(username) < 3:
-            st.error("아이디는 3자 이상이어야 합니다.")
+        if not USERNAME_RE.fullmatch(username):
+            st.error("아이디는 영문·숫자·밑줄 3~32자여야 합니다.")
             return
         if get_user_by_username(username):
             st.error("이미 사용 중인 아이디입니다.")
@@ -176,37 +180,59 @@ def _register_step2() -> None:
     secret = st.session_state.get("register_secret", "")
 
     st.markdown(f"**아이디:** `{username}`")
-    st.caption("Google Authenticator 앱으로 아래 QR 코드를 스캔하세요.")
+    action = otp_setup(username, secret, input_key="reg_otp", done_key="btn_reg_done",
+                       cancel_key="btn_reg_back", cancel_label="← 이전")
+    if not action:
+        return
 
-    qr_bytes = generate_qr_code(username, secret)
-
-    _, qr_col, _ = st.columns([1, 2, 1])
-    with qr_col:
-        st.image(qr_bytes, use_container_width=True)
-
-    otp_code = st.text_input("앱 표시 코드", max_chars=6, key="reg_otp", placeholder="6자리 숫자 입력")
-
-    st.write("")
-    col1, col2 = st.columns([1, 2])
-    with col1:
-        if st.button("← 이전", key="btn_reg_back", use_container_width=True):
-            st.session_state["register_step"] = 1
-            st.session_state.pop("register_username", None)
-            st.session_state.pop("register_secret", None)
-            st.rerun()
-    with col2:
-        if st.button("등록 완료", type="primary", key="btn_reg_done", use_container_width=True):
-            if not otp_code.strip():
-                st.error("OTP 코드를 입력하세요.")
-                return
-            if not verify_otp(secret, otp_code):
-                st.error("OTP 코드가 올바르지 않습니다. 앱 시간 동기화를 확인하고 다시 시도하세요.")
-                return
-
+    keys = ("register_step", "register_username", "register_secret")
+    if action == "done":
+        try:
             create_user(username, secret)
+        except sqlite3.IntegrityError:
+            st.error("이미 사용 중인 아이디입니다. '← 이전'에서 다른 아이디를 고르세요.")
+            return
+    for key in keys:
+        st.session_state.pop(key, None)
+    if action == "cancel":
+        st.rerun()
+    st.success("가입 신청이 완료됐습니다. 관리자 승인 후 로그인할 수 있습니다.")
 
-            st.session_state.pop("register_step", None)
-            st.session_state.pop("register_username", None)
-            st.session_state.pop("register_secret", None)
 
-            st.success("회원가입이 완료됐습니다. 로그인 탭에서 로그인하세요.")
+def _render_reenrol() -> None:
+    """관리자가 OTP를 초기화한 계정의 재등록."""
+    st.write("")
+    keys = ("reenrol_name", "reenrol_given_code", "reenrol_secret")
+
+    if "reenrol_secret" not in st.session_state:
+        st.caption("관리자가 OTP를 초기화하면서 알려준 재등록 코드를 입력하세요.")
+        username = st.text_input("아이디", key="reenrol_username").strip()
+        code = st.text_input("재등록 코드", type="password", key="reenrol_code").strip()
+        if st.button("다음 →", type="primary", key="btn_reenrol_next", use_container_width=True):
+            ok, message = check_enrol_code(username, code)
+            if not ok:
+                st.error(message)
+                return
+            st.session_state.update(reenrol_name=username, reenrol_given_code=code,
+                                    reenrol_secret=generate_totp_secret())
+            st.rerun()
+        return
+
+    username = st.session_state["reenrol_name"]
+    secret = st.session_state["reenrol_secret"]
+    action = otp_setup(username, secret, input_key="reenrol_otp", done_key="btn_reenrol_done",
+                       cancel_key="btn_reenrol_back", cancel_label="← 이전")
+    if not action:
+        return
+    # 그 사이 만료됐거나 다른 곳에서 이미 쓴 코드면 저장하지 않는다
+    valid = action == "done" and has_enrol_code(username, st.session_state["reenrol_given_code"])
+    if valid:
+        update_user_totp(username, secret, 1)
+    for key in keys:
+        st.session_state.pop(key, None)
+    if action == "cancel":
+        st.rerun()
+    if valid:
+        st.success("OTP를 등록했습니다. 로그인 탭에서 로그인하세요.")
+    else:
+        st.error("재등록 코드가 만료됐습니다. 관리자에게 다시 요청하세요.")

@@ -9,8 +9,10 @@ services:
     restart: unless-stopped
 
     ports:
-      - "8501:8501"
-      - "8090:8090"
+      # TLS 프록시(아래 caddy)를 쓰면 .env에 WEB_BIND=127.0.0.1
+      - "${WEB_BIND:-0.0.0.0}:8501:8501"
+      # /policy API: 기본은 이 호스트에서만. 다른 서버의 n8n이 접속하면 .env의 POLICY_API_BIND를 바꾼다.
+      - "${POLICY_API_BIND:-127.0.0.1}:8090:8090"
 
     # ── 환경 변수 ──────────────────────────────────────────────────────────────
     # .env 파일을 루트에 생성해 키를 설정하세요 (.env.example 참고)
@@ -20,6 +22,11 @@ services:
       # DB / ChromaDB 경로 — 볼륨 마운트 경로와 일치시킴
       - DB_PATH=/app/db/app.db
       - CHROMA_PATH=/app/data/chroma_db
+      # 판례 검색 (아래 korean-law-mcp 서비스)
+      - MCP_URL=http://korean-law-mcp:3000/mcp
+
+    depends_on:
+      - korean-law-mcp
 
     # ── 퍼시스턴트 볼륨 ───────────────────────────────────────────────────────
     # NAS 등 외부 경로로 변경하려면 왼쪽 경로를 수정하세요
@@ -32,12 +39,42 @@ services:
 
     # ── 헬스체크 ──────────────────────────────────────────────────────────────
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8501/_stcore/health"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8501/_stcore/health', timeout=5)"]
       interval: 30s
       timeout: 10s
       retries: 3
       start_period: 60s
 
+  # ── 판례·법령 MCP 서버 ──────────────────────────────────────────────────────
+  # ports를 열지 않는다: compose 내부 네트워크에서만 접근하므로 토큰 없이 둔다.
+  # 법령 API 키는 요청마다 헤더로 전달되며, .env(Claude 키·암호화 키)는 넘기지 않는다.
+  korean-law-mcp:
+    build:
+      context: .
+      dockerfile: Dockerfile.mcp
+    container_name: korean-law-mcp
+    restart: unless-stopped
+    environment:
+      - MCP_HTTP_HOST=0.0.0.0
+      - MCP_ALLOW_UNAUTHENTICATED_REMOTE=1
+
+  # ── TLS 프록시 (선택) ───────────────────────────────────────────────────────
+  # docker compose --profile tls up -d
+  # TLS_HOST에 공인 도메인을 주면 인증서를 자동 발급한다. 기본 localhost는 자체 서명.
+  caddy:
+    image: caddy:2
+    profiles: ["tls"]
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    command: ["caddy", "reverse-proxy", "--from", "${TLS_HOST:-localhost}", "--to", "infra-guard:8501"]
+    volumes:
+      - caddy-data:/data
+    depends_on:
+      - infra-guard
+
 # 모델 캐시는 named volume으로 보존 (컨테이너 재시작 시 재다운로드 방지)
 volumes:
   huggingface-cache:
+  caddy-data:

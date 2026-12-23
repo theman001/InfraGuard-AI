@@ -11,14 +11,16 @@ mode B (상세): view_report_id 있을 때
 """
 
 import json
-from datetime import date, timedelta
+from math import ceil
 
 import streamlit as st
 
 from app.components.auth import get_current_user, require_login
 from app.components.pdf_export import generate_report_pdf
-from core.advisor.gray_area import has_gray_area, format_gray_area_text
-from core.models import get_reports_by_user, get_report_by_id, delete_report
+from app.components.result_view import render_result
+from core.models import search_reports, get_report_by_id, delete_report
+
+_PAGE_SIZE = 20
 
 
 _HISTORY_CSS = """
@@ -61,30 +63,6 @@ _HISTORY_CSS = """
     font-size: 0.72rem;
     font-weight: 600;
 }
-.result-section-badge {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 22px;
-    height: 22px;
-    background: #1a3c6e;
-    color: #fff;
-    border-radius: 50%;
-    font-size: 0.72rem;
-    font-weight: 700;
-    margin-right: 0.4rem;
-    vertical-align: middle;
-}
-.result-header {
-    display: flex;
-    align-items: center;
-    font-size: 1rem;
-    font-weight: 600;
-    color: #1a1f2e;
-    margin: 1.25rem 0 0.5rem 0;
-    padding-bottom: 0.4rem;
-    border-bottom: 2px solid #e8edf5;
-}
 .hist-count-badge {
     display: inline-block;
     background: #1a3c6e;
@@ -117,68 +95,29 @@ def render() -> None:
 # mode A: 목록 뷰
 # ─────────────────────────────────────────────────────────────────────────────
 
-def _parse_reports(reports: list) -> list:
-    """각 보고서에 gray_flag, tpl_name, date_str, summary 파생 필드 추가."""
-    parsed = []
-    for r in reports:
-        gray_flag = False
-        try:
-            result_dict = json.loads(r["result"] or "{}")
-            gray_flag = has_gray_area(result_dict)
-        except Exception:
-            result_dict = {}
-
-        tpl_name = "-"
-        if r.get("template_snapshot"):
-            try:
-                snap = json.loads(r["template_snapshot"])
-                sector_item = snap.get("sector", {})
-                if isinstance(sector_item, dict) and sector_item.get("enabled"):
-                    tpl_name = sector_item.get("value", "-")
-                else:
-                    tpl_name = "템플릿 사용"
-            except Exception:
-                tpl_name = "템플릿 사용"
-
-        parsed.append({
-            **r,
-            "_gray": gray_flag,
-            "_tpl": tpl_name,
-            "_date": r["created_at"][:10] if r.get("created_at") else "-",
-            "_summary": r["summary"] or "(요약 없음)",
-            "_result": result_dict,
-        })
-    return parsed
-
-
-def _apply_filters(reports: list, keyword: str, date_from: date | None,
-                   date_to: date | None, gray_only: bool) -> list:
-    result = reports
-    if keyword:
-        kw = keyword.lower()
-        result = [r for r in result if kw in r["_summary"].lower() or kw in (r.get("prompt") or "").lower()]
-    if date_from:
-        result = [r for r in result if r["_date"] >= str(date_from)]
-    if date_to:
-        result = [r for r in result if r["_date"] <= str(date_to)]
-    if gray_only:
-        result = [r for r in result if r["_gray"]]
-    return result
+def _template_label(snapshot: str | None) -> str:
+    """목록의 '사용 템플릿' 칸."""
+    if not snapshot:
+        return "-"
+    try:
+        sector = json.loads(snapshot).get("sector", {})
+        if sector.get("enabled"):
+            return sector.get("value", "-")
+    except (ValueError, AttributeError):
+        pass
+    return "템플릿 사용"
 
 
 def _render_list(user: dict) -> None:
     st.title("자문 이력")
 
-    all_reports = get_reports_by_user(user["id"])
-
-    if not all_reports:
+    total = search_reports(user["id"], limit=0)[1]
+    if not total:
         st.info("자문 이력이 없습니다.")
         if st.button("자문 요청하기"):
             st.session_state["page"] = "dashboard"
             st.rerun()
         return
-
-    parsed = _parse_reports(all_reports)
 
     # ── 필터 UI ───────────────────────────────────────────────────────────────
     with st.expander("🔍 검색 / 필터", expanded=False):
@@ -189,25 +128,31 @@ def _render_list(user: dict) -> None:
         gray_only = col4.checkbox("회색지대만", key="hist_gray")
 
         if st.button("초기화", key="hist_reset"):
-            for k in ("hist_kw", "hist_from", "hist_to", "hist_gray"):
+            for k in ("hist_kw", "hist_from", "hist_to", "hist_gray", "hist_page"):
                 st.session_state.pop(k, None)
             st.rerun()
 
-    reports = _apply_filters(parsed, keyword or "", date_from, date_to, gray_only)
+    filters = dict(keyword=(keyword or "").strip(), date_from=date_from, date_to=date_to, gray_only=gray_only)
+    matched = search_reports(user["id"], **filters, limit=0)[1]
+    pages = max(1, ceil(matched / _PAGE_SIZE))
+    page = min(st.session_state.get("hist_page", 1), pages)
 
-    total    = len(all_reports)
-    filtered = len(reports)
     count_html = (
-        f'전체 {total}건 중 <span class="hist-count-badge">{filtered}건</span> 표시'
-        if filtered < total
+        f'전체 {total}건 중 <span class="hist-count-badge">{matched}건</span>'
+        if matched < total
         else f'전체 <span class="hist-count-badge">{total}건</span>'
     )
     st.markdown(count_html, unsafe_allow_html=True)
     st.write("")
 
-    if not reports:
+    if not matched:
         st.warning("조건에 맞는 이력이 없습니다.")
         return
+
+    if pages > 1:
+        st.session_state["hist_page"] = page
+        st.number_input(f"페이지 (전체 {pages})", min_value=1, max_value=pages, step=1, key="hist_page")
+    reports, _ = search_reports(user["id"], **filters, limit=_PAGE_SIZE, offset=(page - 1) * _PAGE_SIZE)
 
     # ── 헤더 ─────────────────────────────────────────────────────────────────
     hdr = st.columns([2, 5, 2, 1, 2])
@@ -220,11 +165,12 @@ def _render_list(user: dict) -> None:
         rid = r["id"]
         st.divider()
         cols = st.columns([2, 5, 2, 1, 2])
-        cols[0].caption(r["_date"])
-        cols[1].write(r["_summary"][:60] + ("..." if len(r["_summary"]) > 60 else ""))
-        cols[2].caption(r["_tpl"])
+        summary = r["summary"] or "(요약 없음)"
+        cols[0].caption((r["created_at"] or "-")[:10])
+        cols[1].write(summary[:60] + ("..." if len(summary) > 60 else ""))
+        cols[2].caption(_template_label(r["template_snapshot"]))
 
-        if r["_gray"]:
+        if r["gray"]:
             cols[3].markdown('<span class="gray-badge">⚠</span>', unsafe_allow_html=True)
         else:
             cols[3].write("—")
@@ -287,81 +233,7 @@ def _render_detail(user: dict, report_id: int) -> None:
         _render_pdf_download(report, result, date_str)
 
     st.divider()
-
-    summary = result.get("summary") or report.get("summary") or ""
-    if summary:
-        st.info(f"**요청 요약:** {summary}")
-
-    # 1. 적용 법령
-    laws = result.get("applicable_laws", [])
-    st.markdown(
-        '<div class="result-header"><span class="result-section-badge">1</span>적용 법령</div>',
-        unsafe_allow_html=True,
-    )
-    if laws:
-        for law in laws:
-            with st.expander(f"{law.get('law_name', '')} {law.get('article', '')}", expanded=True):
-                st.write(law.get("content", ""))
-    else:
-        st.caption("해당 법령 없음")
-
-    # 2. 관련 판례
-    precs = result.get("precedents", [])
-    st.markdown(
-        '<div class="result-header"><span class="result-section-badge">2</span>관련 판례</div>',
-        unsafe_allow_html=True,
-    )
-    if precs:
-        for p in precs:
-            with st.expander(p.get("case_no", "판례"), expanded=False):
-                if p.get("summary"):
-                    st.write(f"**판결 요지:** {p['summary']}")
-                if p.get("relevance"):
-                    st.write(f"**관련성:** {p['relevance']}")
-    else:
-        st.caption("관련 판례 없음")
-
-    # 3. 결론
-    conclusion = result.get("conclusion", "")
-    st.markdown(
-        '<div class="result-header"><span class="result-section-badge">3</span>결론</div>',
-        unsafe_allow_html=True,
-    )
-    if conclusion:
-        st.markdown(conclusion)
-    else:
-        st.caption("-")
-
-    # 4. 회색지대
-    if has_gray_area(result):
-        st.markdown(
-            '<div class="result-header"><span class="result-section-badge" style="background:#e67e22;">⚠</span>불확실 영역</div>',
-            unsafe_allow_html=True,
-        )
-        st.warning(format_gray_area_text(result))
-
-    # 5. 유사 과거 요청
-    similar_ids: list = result.get("similar_history", [])
-    if similar_ids:
-        st.markdown(
-            '<div class="result-header"><span class="result-section-badge">5</span>유사 과거 요청</div>',
-            unsafe_allow_html=True,
-        )
-        reports_map = {r["id"]: r for r in get_reports_by_user(user["id"])}
-        found_any = False
-        for rid in similar_ids:
-            if rid == report_id:
-                continue
-            r = reports_map.get(rid)
-            if r:
-                found_any = True
-                d = r["created_at"][:10] if r.get("created_at") else "-"
-                s = r["summary"] or "(요약 없음)"
-                if st.button(f"📄 {d} — {s}", key=f"sim_hist_{rid}"):
-                    st.session_state["view_report_id"] = rid
-                    st.rerun()
-        if not found_any:
-            st.caption("유사 이력 없음")
+    render_result(user, result, summary=report.get("summary") or "", current_report_id=report_id)
 
     prompt_text = report.get("prompt", "")
     if prompt_text:

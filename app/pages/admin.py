@@ -14,13 +14,18 @@ app/pages/admin.py — 관리자 패널
   - 특정 법령 단건 재수집
 """
 
+import sqlite3
+
 import streamlit as st
 from app.components.auth import require_admin, get_current_user
-from core.auth import generate_totp_secret, generate_qr_code, verify_otp
+from app.components.otp_setup import otp_setup
+from app.components.text import md_escape
+from core.auth import generate_totp_secret
+from core.rag import sync
 from core.models import (
     get_all_users, update_user_status, reset_user_otp, update_user_totp,
     update_user_role, delete_user,
-    get_all_laws, add_law, update_law, delete_law,
+    get_all_laws, add_law, update_law, delete_law, get_user_api_keys,
 )
 # chroma_store는 사용 시점에 지연 임포트
 
@@ -144,11 +149,14 @@ def render() -> None:
 
     st.markdown(_ADMIN_CSS, unsafe_allow_html=True)
 
-    # admin OTP 미등록 경고 배너
-    if not user["totp_enabled"]:
-        st.warning("⚠️ OTP가 등록되어 있지 않습니다. 아래 [계정 관리] 탭에서 OTP를 등록하세요.")
-
     st.title("관리자 패널")
+
+    # OTP 등록 전에는 등록 화면만 제공
+    if not user["totp_enabled"]:
+        st.warning("⚠️ OTP를 등록해야 관리 기능을 사용할 수 있습니다.")
+        _render_admin_otp(user)
+        return
+
     tab_accounts, tab_laws, tab_rag = st.tabs(["👤 계정 관리", "📋 법령 관리", "🗄 RAG 데이터"])
 
     with tab_accounts:
@@ -182,7 +190,8 @@ def _render_accounts(current_user: dict) -> None:
         row = st.columns([2, 1.2, 1.2, 1.2, 2, 1, 1, 1, 1])
 
         # 아이디
-        row[0].write(u["username"] + (" *(나)*" if is_self else ""))
+        name = md_escape(u["username"])
+        row[0].write(name + (" *(나)*" if is_self else ""))
 
         # 역할 배지
         role_cls = "role-admin" if u["role"] == "admin" else "role-user"
@@ -210,7 +219,8 @@ def _render_accounts(current_user: dict) -> None:
                     update_user_status(uid, "suspended")
                     st.rerun()
             else:
-                if row[5].button("활성", key=f"activate_{uid}", use_container_width=True):
+                label = "승인" if u["status"] == "pending" else "활성"
+                if row[5].button(label, key=f"activate_{uid}", use_container_width=True):
                     update_user_status(uid, "active")
                     st.rerun()
 
@@ -230,37 +240,44 @@ def _render_accounts(current_user: dict) -> None:
 
         # ── 확인 팝업 ─────────────────────────────────────────────────────────
         if st.session_state.get(f"confirm_otp_{uid}"):
-            st.warning(f"**{u['username']}** OTP를 초기화하면 다음 로그인 시 재등록해야 합니다.")
+            st.warning(f"**{name}** OTP를 초기화하면 다음 로그인 시 재등록해야 합니다.")
             c1, c2, _ = st.columns([1, 1, 6])
             if c1.button("확인", key=f"otp_yes_{uid}"):
-                reset_user_otp(uid)
+                st.session_state[f"enrol_code_{uid}"] = reset_user_otp(uid)
                 st.session_state.pop(f"confirm_otp_{uid}", None)
-                st.success(f"{u['username']} OTP 초기화 완료")
                 st.rerun()
             if c2.button("취소", key=f"otp_no_{uid}"):
                 st.session_state.pop(f"confirm_otp_{uid}", None)
                 st.rerun()
 
+        if enrol_code := st.session_state.get(f"enrol_code_{uid}"):
+            st.info(f"**{name}** OTP를 초기화했습니다. 아래 코드를 본인에게 전달하세요. "
+                    "로그인 화면의 'OTP 재등록'에서 24시간 안에 한 번 쓸 수 있고, 지금만 표시됩니다.")
+            st.code(enrol_code, language=None)
+            if st.button("닫기", key=f"enrol_close_{uid}"):
+                st.session_state.pop(f"enrol_code_{uid}", None)
+                st.rerun()
+
         if st.session_state.get(f"confirm_role_{uid}"):
             target_role = st.session_state[f"confirm_role_{uid}"]
-            st.warning(f"**{u['username']}** 역할을 **{target_role}**(으)로 변경하시겠습니까?")
+            st.warning(f"**{name}** 역할을 **{target_role}**(으)로 변경하시겠습니까?")
             c1, c2, _ = st.columns([1, 1, 6])
             if c1.button("확인", key=f"role_yes_{uid}"):
                 update_user_role(uid, target_role)
                 st.session_state.pop(f"confirm_role_{uid}", None)
-                st.success(f"{u['username']} 역할 변경 → {target_role}")
+                st.success(f"{name} 역할 변경 → {target_role}")
                 st.rerun()
             if c2.button("취소", key=f"role_no_{uid}"):
                 st.session_state.pop(f"confirm_role_{uid}", None)
                 st.rerun()
 
         if st.session_state.get(f"confirm_del_{uid}"):
-            st.error(f"**{u['username']}** 계정 및 연결된 보고서·템플릿을 모두 삭제합니다.")
+            st.error(f"**{name}** 계정 및 연결된 보고서·템플릿을 모두 삭제합니다.")
             c1, c2, _ = st.columns([1, 1, 6])
             if c1.button("삭제 확인", key=f"del_yes_{uid}"):
                 delete_user(uid)
                 st.session_state.pop(f"confirm_del_{uid}", None)
-                st.success(f"{u['username']} 삭제 완료")
+                st.success(f"{name} 삭제 완료")
                 st.rerun()
             if c2.button("취소", key=f"del_no_{uid}"):
                 st.session_state.pop(f"confirm_del_{uid}", None)
@@ -294,33 +311,17 @@ def _render_admin_otp_setup(current_user: dict) -> None:
         st.session_state["admin_otp_secret"] = generate_totp_secret()
 
     secret = st.session_state["admin_otp_secret"]
-    qr_bytes = generate_qr_code(current_user["username"], secret)
-
-    st.write("아래 QR 코드를 Google Authenticator 앱으로 스캔하세요.")
-
-    _, qr_col, _ = st.columns([1, 2, 1])
-    with qr_col:
-        st.image(qr_bytes, use_container_width=True)
-
-    otp_code = st.text_input("앱에 표시된 6자리 코드 입력", max_chars=6, key="admin_otp_input",
-                              placeholder="123456")
-
-    col1, col2 = st.columns(2)
-    if col1.button("등록 완료", type="primary", key="btn_admin_otp_done", use_container_width=True):
-        if not verify_otp(secret, otp_code):
-            st.error("OTP 코드가 올바르지 않습니다.")
-        else:
-            update_user_totp(current_user["username"], secret, 1)
-            st.session_state["user"]["totp_enabled"] = True
-            st.session_state.pop("admin_otp_step", None)
-            st.session_state.pop("admin_otp_secret", None)
-            st.success("OTP 등록 완료!")
-            st.rerun()
-
-    if col2.button("취소", key="btn_admin_otp_cancel", use_container_width=True):
-        st.session_state.pop("admin_otp_step", None)
-        st.session_state.pop("admin_otp_secret", None)
-        st.rerun()
+    action = otp_setup(current_user["username"], secret, input_key="admin_otp_input",
+                       done_key="btn_admin_otp_done", cancel_key="btn_admin_otp_cancel",
+                       current_key="admin_otp_current" if current_user["totp_enabled"] else None)
+    if not action:
+        return
+    if action == "done":
+        update_user_totp(current_user["username"], secret, 1)
+        st.session_state["user"]["totp_enabled"] = True
+    st.session_state.pop("admin_otp_step", None)
+    st.session_state.pop("admin_otp_secret", None)
+    st.rerun()
 
 
 # ── 탭 2: 법령 관리 ────────────────────────────────────────────────────────────
@@ -350,17 +351,13 @@ def _render_law_add_form() -> None:
             if not law_name.strip() or not mst_id.strip():
                 st.error("법령명과 MST ID는 필수입니다.")
             else:
-                from core.db import get_conn
-                with get_conn() as conn:
-                    dup = conn.execute(
-                        "SELECT 1 FROM law_registry WHERE mst_id = ?", (mst_id.strip(),)
-                    ).fetchone()
-                if dup:
+                cert   = sector.strip() if category == "인증별" else None
+                s_val  = sector.strip() if category == "업종별" else None
+                try:
+                    add_law(law_name.strip(), mst_id.strip(), law_type, category, s_val, cert)
+                except sqlite3.IntegrityError:
                     st.error("이미 등록된 MST ID입니다.")
                 else:
-                    cert   = sector.strip() if category == "인증별" else None
-                    s_val  = sector.strip() if category == "업종별" else None
-                    add_law(law_name.strip(), mst_id.strip(), law_type, category, s_val, cert)
                     st.success(f"'{law_name}' 추가 완료")
                     st.rerun()
 
@@ -389,28 +386,24 @@ def _render_law_list() -> None:
         if btn1.button("수정", key=f"edit_{law.id}", use_container_width=True):
             st.session_state[f"editing_{law.id}"] = True
 
-        if btn2.button("삭제", key=f"del_{law.id}", use_container_width=True):
-            st.session_state[f"confirm_del_{law.id}"] = True
+        if btn2.button("삭제", key=f"law_del_{law.id}", use_container_width=True):
+            st.session_state[f"confirm_law_del_{law.id}"] = True
 
         # 수정 폼
         if st.session_state.get(f"editing_{law.id}"):
             _render_law_edit_form(law)
 
         # 삭제 확인
-        if st.session_state.get(f"confirm_del_{law.id}"):
+        if st.session_state.get(f"confirm_law_del_{law.id}"):
             st.warning(f"**{law.law_name}** 을 삭제하면 ChromaDB에서도 해당 법령 청크가 제거됩니다.")
             c1, c2, _ = st.columns([1, 1, 4])
-            if c1.button("삭제 확인", key=f"del_yes_{law.id}"):
-                try:
-                    from core.rag.chroma_store import delete_by_mst_id
-                    delete_by_mst_id(law.mst_id)
-                except Exception as e:
-                    st.warning(f"ChromaDB 삭제 실패 (무시하고 진행): {e}")
+            if c1.button("삭제 확인", key=f"law_del_yes_{law.id}"):
+                _drop_chunks(law.mst_id)
                 delete_law(law.id)
-                st.session_state.pop(f"confirm_del_{law.id}", None)
+                st.session_state.pop(f"confirm_law_del_{law.id}", None)
                 st.rerun()
-            if c2.button("취소", key=f"del_no_{law.id}"):
-                st.session_state.pop(f"confirm_del_{law.id}", None)
+            if c2.button("취소", key=f"law_del_no_{law.id}"):
+                st.session_state.pop(f"confirm_law_del_{law.id}", None)
                 st.rerun()
 
 
@@ -421,23 +414,46 @@ def _render_law_edit_form(law) -> None:
         new_mst     = st.text_input("MST ID", value=law.mst_id)
         new_type    = st.selectbox("법령구분", ["법률", "대통령령", "총리령", "부령", "기타"],
                                    index=["법률", "대통령령", "총리령", "부령", "기타"].index(law.law_type or "법률"))
+        categories  = ["공통", "업종별", "인증별"]
+        new_category = st.selectbox("카테고리", categories,
+                                    index=categories.index(law.category) if law.category in categories else 0,
+                                    key=f"edit_category_{law.id}")
+        new_target  = st.text_input("업종/인증 (업종별·인증별일 때)", value=law.sector or law.cert or "",
+                                    key=f"edit_target_{law.id}")
         new_active  = st.checkbox("활성화", value=bool(law.is_active))
 
         if new_mst != law.mst_id:
-            st.warning("MST ID 변경 시 다음 스케줄 실행 시 해당 법령 전체 재수집됩니다.")
+            st.warning("MST ID를 바꾸면 기존 조문을 지웁니다. 저장 후 재수집하세요.")
 
         col1, col2 = st.columns(2)
         saved   = col1.form_submit_button("저장", type="primary")
         cancel  = col2.form_submit_button("취소")
 
         if saved:
-            update_law(
-                law.id,
-                law_name  = new_name.strip() or None,
-                mst_id    = new_mst.strip() or None,
-                law_type  = new_type,
-                is_active = new_active,
-            )
+            sector = new_target.strip() if new_category == "업종별" else ""
+            cert   = new_target.strip() if new_category == "인증별" else ""
+            try:
+                update_law(
+                    law.id,
+                    law_name  = new_name.strip() or None,
+                    mst_id    = new_mst.strip() or None,
+                    law_type  = new_type,
+                    category  = new_category,
+                    sector    = sector,
+                    cert      = cert,
+                    is_active = new_active,
+                )
+            except sqlite3.IntegrityError:
+                st.error("이미 등록된 MST ID입니다.")
+                return
+            if not new_active or (new_mst.strip() and new_mst.strip() != law.mst_id):
+                _drop_chunks(law.mst_id)
+            elif (new_category, sector, cert) != (law.category, law.sector or "", law.cert or ""):
+                try:
+                    from core.rag.chroma_store import update_law_metadata
+                    update_law_metadata(law.mst_id, category=new_category, sector=sector, cert=cert)
+                except Exception as e:
+                    st.warning(f"검색 색인의 분류 갱신 실패 (다음 수집 때 반영됩니다): {e}")
             st.session_state.pop(f"editing_{law.id}", None)
             st.success("수정 완료")
             st.rerun()
@@ -494,31 +510,32 @@ def _render_rag() -> None:
 
     with col3:
         st.markdown('<div class="rag-action-card">', unsafe_allow_html=True)
-        st.markdown("**초기화 후 재수집**")
-        st.caption("DB 전체 삭제 후 처음부터 새로 수집")
-        if st.button("초기화 + 재수집", key="btn_rag_reset", use_container_width=True):
+        st.markdown("**전체 다시 만들기**")
+        st.caption("모든 조문을 다시 임베딩 (모델·분할 방식이 바뀐 뒤)")
+        if st.button("다시 만들기", key="btn_rag_reset", use_container_width=True):
             st.session_state["rag_confirm"] = "reset"
         st.markdown('</div>', unsafe_allow_html=True)
 
     # 확인 팝업
     if st.session_state.get("rag_confirm"):
         mode = st.session_state["rag_confirm"]
-        labels = {"sync": "증분 수집", "force": "전체 강제 재수집", "reset": "초기화 후 재수집"}
+        labels = {"sync": "증분 수집", "force": "전체 강제 재수집", "reset": "전체 다시 만들기"}
         label = labels[mode]
         warn_msg = (
             f"**{label}**을 시작합니다. 법령 수에 따라 수 분 이상 소요될 수 있습니다."
             if mode != "reset"
-            else "**ChromaDB 전체를 삭제하고 처음부터 재수집합니다.** 기존 벡터 데이터가 모두 사라집니다."
+            else "**모든 법령을 새로 받아 전부 다시 임베딩합니다.** 수집에 실패한 법령은 기존 데이터가 남습니다."
         )
         st.warning(warn_msg)
         c1, c2, _ = st.columns([1, 1, 4])
         if c1.button("확인", key="rag_yes"):
             st.session_state.pop("rag_confirm", None)
-            _run_rag_sync(force=(mode in ("force", "reset")), reset=(mode == "reset"))
+            _start_sync(label, force=(mode == "force"), rebuild=(mode == "reset"))
         if c2.button("취소", key="rag_no"):
             st.session_state.pop("rag_confirm", None)
             st.rerun()
 
+    _show_sync_status()
     st.divider()
 
     # ── 단건 재수집 ───────────────────────────────────────────────────────────
@@ -534,68 +551,47 @@ def _render_rag() -> None:
     selected = st.selectbox("법령 선택", list(options.keys()), key="rag_single_select")
 
     if st.button("이 법령 재수집", key="btn_rag_single", type="primary"):
-        mst = options[selected]
-        _run_rag_sync(mst_id=mst, force=True)
+        _start_sync(f"{selected} 재수집", mst_id=options[selected], force=True)
 
 
-def _run_rag_sync(mst_id: str | None = None, force: bool = False, reset: bool = False) -> None:
-    """RAG 수집 실행 — 진행 로그를 st.status 안에 실시간 표시."""
-    from core.models import get_all_laws
+def _start_sync(label: str, **options) -> None:
+    """수집을 백그라운드로 시작 (화면을 옮겨도 계속된다). 법령 키는 관리자의 마이페이지 키 우선."""
+    oc_id = get_user_api_keys(get_current_user()["id"])["law_api_key"]
+    if sync.start_job(label, oc_id=oc_id, **options):
+        st.rerun()
+    st.warning("이미 수집이 진행 중입니다.")
 
-    target = f"MST={mst_id}" if mst_id else ("전체 강제" if force else "증분")
-    laws = get_all_laws(active_only=True)
-    if mst_id:
-        laws = [l for l in laws if l.mst_id == mst_id]
-    total = len(laws)
 
-    with st.status(f"법령 수집 중... ({target}, {total}개 대상)", expanded=True) as status:
-        results = {"updated": [], "skipped": [], "failed": []}
+def _show_sync_status() -> None:
+    """진행 중이면 2초마다 이 부분만 다시 그린다."""
+    st.fragment(run_every=2 if sync.job_status()["running"] else None)(_sync_status)()
 
-        if reset:
-            st.write("ChromaDB 초기화 중...")
-            from core.rag.chroma_store import reset_collection
-            reset_collection()
-            st.write("초기화 완료. 수집 시작...")
 
-        from core.rag.collector import fetch_law_xml, get_law_name_from_xml
-        from core.rag.chunker import parse_chunks
-        from core.rag.chroma_store import sync_law_chunks, get_collection_count
-        from core.models import update_effective_date
-
-        for i, entry in enumerate(laws, 1):
-            st.write(f"[{i}/{total}] {entry.law_name} 처리 중...")
-            try:
-                soup, effective_date = fetch_law_xml(entry.mst_id)
-                law_name = get_law_name_from_xml(soup) or entry.law_name
-
-                if not force and entry.last_effective_date == effective_date:
-                    st.write(f"  → 시행일 동일 ({effective_date}), 스킵")
-                    results["skipped"].append(entry.law_name)
-                    continue
-
-                chunks = parse_chunks(
-                    soup=soup, mst_id=entry.mst_id, law_name=law_name,
-                    law_type=entry.law_type or "", effective_date=effective_date,
-                    category=entry.category, sector=entry.sector, cert=entry.cert,
-                )
-                r = sync_law_chunks(entry.mst_id, chunks)
-                update_effective_date(entry.mst_id, effective_date)
-                st.write(f"  → 추가 {r['inserted']} / 수정 {r['updated']} / 삭제 {r['deleted']} / 유지 {r['unchanged']}")
-                results["updated"].append(entry.law_name)
-
-            except Exception as e:
-                st.write(f"  → 실패: {e}")
-                results["failed"].append({"law_name": entry.law_name, "error": str(e)})
-
-        final_count = get_collection_count()
-        status.update(label="수집 완료!", state="complete", expanded=False)
-
-    st.success(
-        f"완료 — 업데이트 {len(results['updated'])}건 / "
-        f"스킵 {len(results['skipped'])}건 / "
-        f"실패 {len(results['failed'])}건 | "
-        f"ChromaDB 총 조문 수: {final_count:,}개"
-    )
-    if results["failed"]:
-        for f in results["failed"]:
+def _sync_status() -> None:
+    if not sync.job_status()["running"] and st.session_state.pop("_sync_watching", False):
+        st.rerun()  # 끝나면 화면 전체를 한 번 다시 그려 타이머를 끄고 조문 수를 갱신
+    job = sync.job_status()
+    if not job["label"]:
+        return
+    if job["running"]:
+        st.session_state["_sync_watching"] = True
+        st.info(f"{job['label']} 진행 중…")
+    elif job["error"]:
+        st.error(f"{job['label']} 실패: {job['error']}")
+    else:
+        result = job["result"]
+        st.success(f"{job['label']} 완료 — 업데이트 {len(result['updated'])}건 / "
+                   f"스킵 {len(result['skipped'])}건 / 실패 {len(result['failed'])}건")
+        for f in result["failed"]:
             st.error(f"실패: {f['law_name']} — {f['error']}")
+    with st.expander("수집 로그", expanded=job["running"]):
+        st.text("\n".join(job["log"][-200:]))
+
+
+def _drop_chunks(mst_id: str) -> None:
+    """더 이상 검색되면 안 되는 법령의 조문 삭제."""
+    try:
+        from core.rag.chroma_store import delete_by_mst_id
+        delete_by_mst_id(mst_id)
+    except Exception as e:
+        st.warning(f"ChromaDB 삭제 실패 (다음 전체 수집 때 정리됩니다): {e}")

@@ -1,5 +1,6 @@
 [client]
 showSidebarNavigation = false
+showErrorDetails = "none"  # 예외 내용은 서버 로그에만
 
 [browser]
 gatherUsageStats = false

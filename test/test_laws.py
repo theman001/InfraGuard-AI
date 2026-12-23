@@ -6,14 +6,16 @@ test_laws.py — 계획된 법령 목록 vs 실제 국가법령 API 검증
 2. 결과 없거나 이름 불일치 시 플래그 표시
 """
 
+import os
+
 import requests
 import urllib.parse
 import time
 from bs4 import BeautifulSoup
 
-OC_ID = "your_law_oc_id"
-LAW_SEARCH_URL = "http://www.law.go.kr/DRF/lawSearch.do"
-LAW_SERVICE_URL = "http://www.law.go.kr/DRF/lawService.do"
+OC_ID = os.environ.get("LAW_OC_ID", "")  # https://open.law.go.kr 에서 발급
+LAW_SEARCH_URL = "https://www.law.go.kr/DRF/lawSearch.do"
+LAW_SERVICE_URL = "https://www.law.go.kr/DRF/lawService.do"
 
 
 PLANNED_LAWS = [

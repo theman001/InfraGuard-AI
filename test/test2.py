@@ -1,11 +1,13 @@
+import os
+
 import requests
 from bs4 import BeautifulSoup
 
-OC_ID = "your_law_oc_id"
+OC_ID = os.environ.get("LAW_OC_ID", "")  # https://open.law.go.kr 에서 발급
 MST_ID = "270351"  # 개인정보 보호법 MST
 
 def get_full_law():
-    url = f"http://www.law.go.kr/DRF/lawService.do?OC={OC_ID}&target=law&MST={MST_ID}&type=XML"
+    url = f"https://www.law.go.kr/DRF/lawService.do?OC={OC_ID}&target=law&MST={MST_ID}&type=XML"
     
     try:
         response = requests.get(url)

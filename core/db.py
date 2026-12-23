@@ -24,6 +24,7 @@ DB_PATH.parent.mkdir(parents=True, exist_ok=True)
 def get_conn():
     conn = sqlite3.connect(DB_PATH, check_same_thread=False)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")  # SQLite는 연결마다 켜야 한다
     try:
         yield conn
         conn.commit()
@@ -34,11 +35,19 @@ def get_conn():
         conn.close()
 
 
-def init_db() -> None:
-    from core.auth import ensure_admin_exists
+def init_schema() -> None:
+    """테이블 생성·시드·마이그레이션. admin 계정은 만들지 않는다 (API 프로세스용)."""
+    from core.crypto import require_key
+    require_key()
     with get_conn() as conn:
         _create_tables(conn)
         _seed_law_registry(conn)
+        _migrate_data(conn)
+
+
+def init_db() -> None:
+    from core.auth import ensure_admin_exists
+    init_schema()
     ensure_admin_exists()
 
 
@@ -67,7 +76,17 @@ def _create_tables(conn: sqlite3.Connection) -> None:
             totp_enabled    INTEGER NOT NULL DEFAULT 0,
             law_api_key     TEXT,
             llm_api_key     TEXT,
+            last_otp_step   INTEGER,
+            enrol_code_hash TEXT,
+            enrol_expires   INTEGER,
             created_at      TEXT    NOT NULL DEFAULT (datetime('now','localtime'))
+        );
+
+        CREATE TABLE IF NOT EXISTS login_attempts (
+            username        TEXT    PRIMARY KEY,
+            failures        INTEGER NOT NULL,
+            locked_until    INTEGER NOT NULL,
+            last_at         INTEGER NOT NULL
         );
 
         CREATE TABLE IF NOT EXISTS templates (
@@ -97,13 +116,13 @@ def _create_tables(conn: sqlite3.Connection) -> None:
             created_at  TEXT    NOT NULL DEFAULT (datetime('now','localtime'))
         );
     """)
+    conn.execute("BEGIN IMMEDIATE")  # 두 프로세스가 동시에 떠도 마이그레이션·시드가 겹치지 않게
     # 기존 DB 마이그레이션 — 컬럼 없으면 추가 (idempotent)
     _migrate_users_api_keys(conn)
-    _migrate_sessions(conn)
 
 
 def _migrate_users_api_keys(conn: sqlite3.Connection) -> None:
-    """users 테이블에 law_api_key / llm_api_key 컬럼이 없으면 추가."""
+    """users 테이블에 뒤에 추가된 컬럼이 없으면 추가."""
     existing = {
         row[1]
         for row in conn.execute("PRAGMA table_info(users)").fetchall()
@@ -112,18 +131,21 @@ def _migrate_users_api_keys(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE users ADD COLUMN law_api_key TEXT")
     if "llm_api_key" not in existing:
         conn.execute("ALTER TABLE users ADD COLUMN llm_api_key TEXT")
+    for column, kind in (("last_otp_step", "INTEGER"), ("enrol_code_hash", "TEXT"), ("enrol_expires", "INTEGER")):
+        if column not in existing:
+            conn.execute(f"ALTER TABLE users ADD COLUMN {column} {kind}")
 
 
-def _migrate_sessions(conn: sqlite3.Connection) -> None:
-    """sessions 테이블이 없으면 생성 (기존 DB 마이그레이션용)."""
-    conn.execute("""
-        CREATE TABLE IF NOT EXISTS sessions (
-            token       TEXT    PRIMARY KEY,
-            user_id     INTEGER NOT NULL,
-            expires_at  TEXT    NOT NULL,
-            created_at  TEXT    NOT NULL DEFAULT (datetime('now','localtime'))
-        )
-    """)
+def _migrate_data(conn: sqlite3.Connection) -> None:
+    """옛 DB 정리: 평문 OTP 시크릿 암호화, 외래키를 켜기 전에 생긴 고아 행 제거 (idempotent)."""
+    from core.crypto import encrypt_key, is_encrypted
+    rows = conn.execute("SELECT id, totp_secret FROM users WHERE totp_secret IS NOT NULL").fetchall()
+    conn.executemany(
+        "UPDATE users SET totp_secret = ? WHERE id = ?",
+        [(encrypt_key(r["totp_secret"]), r["id"]) for r in rows if not is_encrypted(r["totp_secret"])],
+    )
+    conn.execute("DELETE FROM sessions WHERE user_id NOT IN (SELECT id FROM users)")
+    conn.execute("UPDATE reports SET template_id = NULL WHERE template_id NOT IN (SELECT id FROM templates)")
 
 
 def _seed_law_registry(conn: sqlite3.Connection) -> None:

@@ -11,7 +11,7 @@ Streamlit 기반 한국 법률 자문 RAG 서비스. Rock 5 보드(ARM64)에서 
 **기술 스택**
 - Web UI: Streamlit (포트 8501, 컨테이너명: `infra-guard-ai`)
 - 벡터 DB: ChromaDB (PersistentClient, `legal_advisory` 컬렉션)
-- 임베딩: ko-sroberta-multitask (sentence-transformers, 로컬)
+- 임베딩: snunlp/KR-SBERT-V40K-klueNLI-augSTS (sentence-transformers, 로컬)
 - LLM: Anthropic Claude API
 - DB: SQLite
 - 법령/판례 MCP: korean-law-mcp (별도 컨테이너, 포트 3000)
@@ -52,7 +52,7 @@ SOC Bot(Mattermost → n8n) 프로젝트에서 `/policy {키워드}` 명령어�
 
 - n8n이 `POST /api/policy/search`를 호출 → ChromaDB 검색 결과(JSON) 반환
 - LLM 호출 없음, `chroma_store.search()` 직접 래핑
-- 인증 없음 (내부망 전용)
+- 인증: `X-API-Key` 헤더 (`POLICY_API_KEY`), 8090은 기본 127.0.0.1 바인드
 
 **미결 사항**
 - [ ] 같은 컨테이너에 uvicorn 추가 vs 사이드카 컨테이너 분리

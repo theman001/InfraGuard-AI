@@ -1,14 +1,16 @@
+import os
+
 import requests
 import urllib.parse
 
 # [설정] 마이페이지에서 확인한 OC 값을 정확히 입력하세요.
-OC_ID = "your_law_oc_id"  # * 포함 실제 인증키 전체 입력
+OC_ID = os.environ.get("LAW_OC_ID", "")  # https://open.law.go.kr 에서 발급
 LAW_NAME = "개인정보 보호법"
 
 def debug_law_api():
     encoded_query = urllib.parse.quote(LAW_NAME)
     # 목록 검색 URL
-    search_url = f"http://www.law.go.kr/DRF/lawSearch.do?OC={OC_ID}&target=law&query={encoded_query}&type=XML"
+    search_url = f"https://www.law.go.kr/DRF/lawSearch.do?OC={OC_ID}&target=law&query={encoded_query}&type=XML"
     
     print(f"--- 요청 URL ---\n{search_url}\n")
     

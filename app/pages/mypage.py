@@ -9,12 +9,19 @@ app/pages/mypage.py — 마이페이지
 탭 2: OTP 재등록 (본인 계정)
 """
 
+import html
+import logging
+
 import streamlit as st
 
 from app.components.auth import get_current_user, require_login
-from core.auth import generate_totp_secret, generate_qr_code, verify_otp
+from app.components.otp_setup import otp_setup
+from app.components.text import md_escape
+from core.auth import generate_totp_secret
 from core.models import get_user_api_keys, update_user_api_keys, update_user_totp
 
+
+logger = logging.getLogger(__name__)
 
 _MYPAGE_CSS = """
 <style>
@@ -110,7 +117,7 @@ def render() -> None:
 
     st.markdown(_MYPAGE_CSS, unsafe_allow_html=True)
     st.title("마이페이지")
-    st.caption(f"계정: **{user['username']}** ({user['role']})")
+    st.caption(f"계정: **{md_escape(user['username'])}** ({user['role']})")
 
     try:
         tab_api, tab_otp = st.tabs(["API 키 관리", "OTP 재등록"])
@@ -120,10 +127,9 @@ def render() -> None:
 
         with tab_otp:
             _render_otp_reregister(user)
-    except Exception as e:
-        st.error(f"마이페이지 로드 오류: {e}")
-        import traceback
-        st.code(traceback.format_exc())
+    except Exception:
+        logger.exception("마이페이지 로드 오류")
+        st.error("마이페이지를 불러오지 못했습니다. 관리자에게 문의하세요.")
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -155,7 +161,7 @@ def _render_api_keys(user: dict) -> None:
         masked = keys["law_api_key"][:4] + "****" + keys["law_api_key"][-2:] if len(keys["law_api_key"]) > 6 else "****"
         st.markdown(
             f'<span class="api-status-ok">✅ 등록됨</span>'
-            f'<span class="api-masked-key">{masked}</span>',
+            f'<span class="api-masked-key">{html.escape(masked)}</span>',
             unsafe_allow_html=True,
         )
     else:
@@ -198,7 +204,7 @@ def _render_api_keys(user: dict) -> None:
         masked = keys["llm_api_key"][:8] + "****" + keys["llm_api_key"][-4:] if len(keys["llm_api_key"]) > 12 else "****"
         st.markdown(
             f'<span class="api-status-ok">✅ 등록됨</span>'
-            f'<span class="api-masked-key">{masked}</span>',
+            f'<span class="api-masked-key">{html.escape(masked)}</span>',
             unsafe_allow_html=True,
         )
     else:
@@ -277,32 +283,17 @@ def _render_otp_reregister(user: dict) -> None:
         st.session_state["mypage_otp_secret"] = generate_totp_secret()
 
     secret = st.session_state["mypage_otp_secret"]
-    qr_bytes = generate_qr_code(user["username"], secret)
-
-    st.write("아래 QR 코드를 Google Authenticator 앱으로 스캔하세요.")
-
-    _, qr_col, _ = st.columns([1, 2, 1])
-    with qr_col:
-        st.image(qr_bytes, use_container_width=True)
-
-    otp_code = st.text_input("앱에 표시된 6자리 코드 입력", max_chars=6, key="mypage_otp_code",
-                              placeholder="123456")
-
-    col1, col2 = st.columns(2)
-    if col1.button("등록 완료", type="primary", key="btn_otp_done", use_container_width=True):
-        if not otp_code.strip():
-            st.error("OTP 코드를 입력하세요.")
-        elif not verify_otp(secret, otp_code):
-            st.error("OTP 코드가 올바르지 않습니다. 앱 시간 동기화를 확인하세요.")
-        else:
-            update_user_totp(user["username"], secret, 1)
-            st.session_state["user"]["totp_enabled"] = True
-            st.session_state.pop("mypage_otp_step", None)
-            st.session_state.pop("mypage_otp_secret", None)
-            st.success("OTP 재등록 완료!")
-            st.rerun()
-
-    if col2.button("취소", key="btn_otp_cancel", use_container_width=True):
-        st.session_state.pop("mypage_otp_step", None)
-        st.session_state.pop("mypage_otp_secret", None)
+    action = otp_setup(user["username"], secret, input_key="mypage_otp_code", done_key="btn_otp_done",
+                       cancel_key="btn_otp_cancel",
+                       current_key="mypage_otp_current" if user["totp_enabled"] else None)
+    if not action:
+        return
+    if action == "done":
+        update_user_totp(user["username"], secret, 1)
+        st.session_state["user"]["totp_enabled"] = True
+    st.session_state.pop("mypage_otp_step", None)
+    st.session_state.pop("mypage_otp_secret", None)
+    if action == "done":
+        st.success("OTP 재등록 완료!")
+    else:
         st.rerun()

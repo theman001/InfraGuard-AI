@@ -25,7 +25,11 @@ cp .env.example .env
 
 | 변수 | 설명 |
 |------|------|
-| `ENCRYPTION_KEY` | API 키 암호화용 Fernet 키 (필수) |
+| `ENCRYPTION_KEY` | API 키·OTP 시크릿 암호화용 Fernet 키 (필수, 없으면 시작하지 않음. 바꾸면 OTP 재등록 필요) |
+| `LAW_OC_ID` | 국가법령정보 Open API OC ID (법령 수집에 필요) |
+| `ADMIN_SETUP_TOKEN` | admin 최초 로그인 토큰 (선택, 없으면 서버 로그에 출력) |
+| `POLICY_API_KEY` | `/policy` API 키 (API를 쓰면 필수, 없으면 모든 요청 거부) |
+| `POLICY_API_BIND` | 8090을 여는 호스트 주소 (기본 `127.0.0.1`) |
 | `DB_PATH` | SQLite DB 경로 (기본: `/app/db/app.db`) |
 | `CHROMA_PATH` | ChromaDB 경로 (기본: `/app/data/chroma_db`) |
 
@@ -45,11 +49,49 @@ docker compose up -d
 ### 4. 초기 설정
 
 1. `admin` 계정으로 최초 로그인 → OTP 등록
+   - 아이디에 `admin`을 입력하고 설정 토큰을 넣습니다. `ADMIN_SETUP_TOKEN`을 지정하지 않았다면 접속 화면을 연 뒤 `docker compose logs infra-guard | grep "설정 토큰"`으로 확인합니다.
+   - 다른 사용자가 가입하면 **관리자 패널** → 계정 관리에서 **승인**해야 로그인할 수 있습니다.
 2. **마이페이지** → API 키 등록
    - 국가법령정보 API 키: https://open.law.go.kr 에서 발급
    - Claude API 키: https://console.anthropic.com 에서 발급
-3. **관리자 패널** → RAG 데이터 → **초기화 + 재수집** 실행  
-   (법령 벡터 DB 초기 구축, 수 분 소요)
+3. **관리자 패널** → RAG 데이터 → **증분 수집** 실행  
+   (법령 벡터 DB 초기 구축, 수 분 소요. 백그라운드에서 돌고, 이후에는 매월 1일 02:00에 자동 실행)
+
+---
+
+## 🔐 계정과 보안
+
+- 아이디는 영문·숫자·밑줄 3~32자입니다.
+- **OTP를 바꾸려면** 마이페이지 → OTP 재등록 (지금 쓰는 코드가 필요합니다).
+- **OTP를 잃어버리면** 관리자 패널 → 계정 관리 → **초기화**. 표시되는 코드를 본인에게 전달하면, 로그인 화면의 **OTP 재등록** 탭에서 24시간 안에 한 번 쓸 수 있습니다.
+- **유일한 admin이 OTP를 잃었거나 `ENCRYPTION_KEY`가 바뀐 경우**: DB에서 admin의 OTP를 지우면 설정 토큰으로 다시 들어갈 수 있습니다.
+  ```bash
+  docker compose exec infra-guard python -c "from core.db import get_conn
+  with get_conn() as c: c.execute(\"UPDATE users SET totp_secret=NULL, totp_enabled=0 WHERE username='admin'\")"
+  docker compose restart infra-guard
+  ```
+- **HTTPS**: 평문 HTTP에서는 OTP와 세션 쿠키가 그대로 지나갑니다. 신뢰할 수 없는 네트워크에서는 TLS 프록시를 켜세요.
+  ```bash
+  # .env: WEB_BIND=127.0.0.1, TLS_HOST=law.example.com (도메인이 없으면 생략 → 자체 서명)
+  docker compose --profile tls up -d
+  ```
+  다른 프록시를 쓰는데 주소가 `http`로 보이면 `COOKIE_SECURE=1`을 설정합니다.
+  세션 쿠키는 브라우저 컴포넌트로 만들기 때문에 `HttpOnly`를 붙일 수 없습니다.
+
+---
+
+## 🔌 법령 검색 API (n8n 연동)
+
+LLM 호출 없이 법령 조문을 검색합니다. 모든 요청에 `X-API-Key` 헤더가 필요합니다.
+
+```bash
+curl -X POST http://127.0.0.1:8090/api/policy/search \
+  -H "X-API-Key: $POLICY_API_KEY" -H "Content-Type: application/json" \
+  -d '{"query": "개인정보 유출 통지", "n_results": 5}'
+```
+
+`query`는 1000자 이하, `n_results`는 1~20입니다. 기본 설정에서는 같은 호스트에서만 접속됩니다.
+다른 서버에서 호출하려면 `POLICY_API_BIND`를 바꾸고, 키가 평문으로 지나가지 않도록 TLS 프록시나 터널을 사용하세요.
 
 ---
 
@@ -79,14 +121,33 @@ docker compose build --no-cache
 docker compose up -d
 ```
 
+이전 버전에서 올라올 때:
+
+- `.env`에 `ENCRYPTION_KEY`가 없으면 시작하지 않습니다. 월간 자동 수집에는 `LAW_OC_ID`가 필요합니다. 관리자의 마이페이지 키는 화면에서 직접 수집할 때만 씁니다.
+- 관리자 패널 → RAG 데이터 → **다시 만들기**를 한 번 실행하세요 (가지조문 번호와 긴 조문 검색이 반영됩니다).
+- 판례 검색에 `korean-law-mcp` 서비스와 `MCP_URL`이 필요합니다. compose를 따로 관리한다면 [docker-compose.yml](docker-compose.yml)을 참고해 추가하세요.
+- git URL로 빌드하면(OMV 등) `up`만으로는 다시 빌드하지 않습니다. `docker compose build --pull`(OMV의 **Pull and Build**) 뒤에 `up`을 실행하세요.
+- `/policy` 요청에는 `X-API-Key` 헤더가 필요합니다(n8n 설정 확인).
+- 컨테이너는 `./db` 폴더 소유자의 권한으로 실행됩니다. 소유자가 root면 UID 10001로 바꿉니다.
+
 ---
 
 ## 🛠 기술 스택
 
 - **Frontend**: Streamlit
-- **LLM**: Anthropic Claude (claude-3-7-sonnet)
+- **LLM**: Anthropic Claude (claude-sonnet-5-6)
 - **RAG**: ChromaDB + sentence-transformers
 - **법령 API**: 국가법령정보 공동활용 (open.law.go.kr)
 - **DB**: SQLite
 - **Auth**: TOTP (Google Authenticator)
 - **PDF**: ReportLab
+
+## 🧪 검사
+
+외부 API 키 없이 실행됩니다.
+
+```bash
+for t in critical security data accounts rag app deploy; do python -B test/test_$t.py; done
+```
+
+`requirements.lock`은 Docker 빌드용 고정 버전입니다. 다시 만드는 명령은 파일 머리말에 있습니다.

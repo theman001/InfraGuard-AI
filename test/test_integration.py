@@ -24,6 +24,7 @@ import io
 import json
 import os
 import sys
+import tempfile
 import traceback
 
 # Windows 콘솔 UTF-8 강제
@@ -33,6 +34,9 @@ if sys.platform == "win32":
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, ROOT)
+
+# 실제 DB에 테스트 계정·보고서를 만들지 않는다 (단계별 실행이 이어지도록 고정된 임시 경로)
+os.environ["DB_PATH"] = os.path.join(tempfile.gettempdir(), "infraguard-integration.db")
 
 from dotenv import load_dotenv
 load_dotenv(os.path.join(ROOT, ".env"))
@@ -121,8 +125,7 @@ def test_db():
                 ok("테스트 유저 재사용", f"id={_TEST_USER_ID}")
             else:
                 conn.execute(
-                    "INSERT INTO users (username, role, status, totp_secret, totp_enabled) "
-                    "VALUES (?, 'user', 'active', 'TESTSECRET', 1)",
+                    "INSERT INTO users (username, role, status) VALUES (?, 'user', 'active')",
                     (_TEST_USERNAME,)
                 )
                 conn.commit()
@@ -158,8 +161,7 @@ def _ensure_test_user():
                 _TEST_USER_ID = row[0]
             else:
                 conn.execute(
-                    "INSERT INTO users (username, role, status, totp_secret, totp_enabled) "
-                    "VALUES (?, 'user', 'active', 'TESTSECRET', 1)",
+                    "INSERT INTO users (username, role, status) VALUES (?, 'user', 'active')",
                     (_TEST_USERNAME,)
                 )
                 conn.commit()
@@ -193,10 +195,10 @@ def test_api_keys():
     try:
         from core.models import update_user_api_keys, get_user_api_keys
         update_user_api_keys(_TEST_USER_ID,
-                             law_api_key="your_law_oc_id",
+                             law_api_key="test-law-key",
                              llm_api_key=os.environ.get("CLAUDE_API_KEY", ""))
         keys = get_user_api_keys(_TEST_USER_ID)
-        assert_true(keys["law_api_key"] == "your_law_oc_id", "law_api_key 저장/복호화")
+        assert_true(keys["law_api_key"] == "test-law-key", "law_api_key 저장/복호화")
         has_llm = bool(keys["llm_api_key"])
         assert_true(has_llm, "llm_api_key 저장/복호화", "●●●●" if has_llm else "비어있음")
     except Exception as e:

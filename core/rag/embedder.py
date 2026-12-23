@@ -1,5 +1,5 @@
 """
-core/rag/embedder.py — ko-sroberta-multitask 로컬 임베딩
+core/rag/embedder.py — KR-SBERT 로컬 임베딩
 
 모델을 모듈 수준에서 싱글턴으로 캐싱해 반복 로드 방지.
 """
