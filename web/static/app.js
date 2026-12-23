@@ -6,6 +6,13 @@ document.addEventListener("submit", (event) => {
   if (text && !confirm(text)) event.preventDefault();
 });
 
+// 긴 입력칸에서는 Ctrl+Enter(⌘+Enter)로 제출한다. 버튼을 누르는 것과 같아 비활성이면 아무 일도 없다
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && event.target.tagName === "TEXTAREA") {
+    event.target.form?.querySelector("button.primary")?.click();
+  }
+});
+
 // 작성 중인 입력을 탭 안에 보관한다 (다른 메뉴에 다녀와도 남게)
 if (document.body.hasAttribute("data-clear-drafts")) sessionStorage.clear();
 for (const field of document.querySelectorAll("[data-draft]")) {
