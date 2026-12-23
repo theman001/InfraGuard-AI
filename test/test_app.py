@@ -12,9 +12,10 @@ import threading
 import time
 import types
 from contextlib import contextmanager
+from pathlib import Path
 
 from test_critical import (  # noqa: I001 — 먼저 import해야 환경이 설정된다
-    alerts, field, fresh_db, run_tests, tool_executor,
+    TMP, alerts, field, fresh_db, run_tests, tool_executor,
 )
 from test_rag import chunk, cs, fresh
 from test_security import signed_in
@@ -232,6 +233,64 @@ def test_pdf_is_created_from_unbalanced_markdown():
                                precedents=[{"case_no": text, "summary": text, "relevance": text}]))
     pdf = generate_report_pdf({"created_at": "2026-01-01", "prompt": text}, result)
     assert pdf.startswith(b"%PDF")
+
+
+def pdf_texts(items):
+    """PDF에 그리려는 글자들. 표는 (행 목록)으로 따로 담는다."""
+    texts, tables = [], []
+    for item in items:
+        if isinstance(item, list):
+            inner = pdf_texts(item)
+        elif hasattr(item, "_cellvalues"):
+            tables.append(item._cellvalues)
+            inner = pdf_texts([cell for row in item._cellvalues for cell in row])
+        else:
+            texts += [item.getPlainText()] if hasattr(item, "getPlainText") else []
+            continue
+        texts += inner[0]
+        tables += inner[1]
+    return texts, tables
+
+
+def test_pdf_has_the_company_context_and_real_tables():
+    from core import models, pdf_export
+    fresh_db()
+    user, v = signed_in()
+    log_lines = "| GET /a 200\n| GET /b 500"
+    result = answer(conclusion="| 대상 | 기간 |\n|---|:--:|\n| 일반 | 1년 |\n| 5만 명 이상 | **2년** |")
+    snapshot = json.dumps({"sector": {"value": "IT/소프트웨어", "enabled": True}})
+    rid = models.create_report(user["id"], None, snapshot, "s", log_lines, result)["id"]
+    story, real = [], pdf_export.SimpleDocTemplate.build
+    pdf_export.SimpleDocTemplate.build = lambda self, flowables, *a, **k: story.extend(flowables)
+    try:
+        assert v.get(f"/reports/{rid}/pdf").status_code == 200
+    finally:
+        pdf_export.SimpleDocTemplate.build = real
+    texts, tables = pdf_texts(story)
+    assert "업종: IT/소프트웨어" in "\n".join(texts), "회사 컨텍스트가 PDF에 없음"
+    assert any(len(t) == 3 and len(t[0]) == 2 for t in tables), "마크다운 표가 표로 그려지지 않음"
+    assert not any("---" in t for t in texts)
+    assert any("| GET /a 200" in t for t in texts), "표가 아닌 '|' 줄은 그대로 둔다"
+
+
+def test_pdf_bold_uses_the_bold_font_file():
+    import shutil
+    import reportlab
+    from reportlab.lib.styles import ParagraphStyle
+    from reportlab.platypus import Paragraph
+    from core import pdf_export
+    fonts = Path(reportlab.__file__).parent / "fonts"
+    regular = Path(TMP) / "NanumGothic.ttf"
+    shutil.copy(fonts / "Vera.ttf", regular)
+    shutil.copy(fonts / "VeraBd.ttf", Path(TMP) / "NanumGothicBold.ttf")
+    saved = pdf_export._FONT_CANDIDATES, pdf_export._FONT_NAME, pdf_export._REGISTERED
+    pdf_export._FONT_CANDIDATES, pdf_export._FONT_NAME, pdf_export._REGISTERED = [str(regular)], "BoldTest", False
+    try:
+        pdf_export._register()
+        frags = Paragraph("<b>x</b>", ParagraphStyle("t", fontName="BoldTest")).frags
+        assert frags[0].fontName == "BoldTest-Bold", frags[0].fontName
+    finally:
+        pdf_export._FONT_CANDIDATES, pdf_export._FONT_NAME, pdf_export._REGISTERED = saved
 
 
 # ── B5: MCP 응답 없음 ─────────────────────────────────────────────────────────
@@ -472,6 +531,30 @@ def test_model_text_is_not_interpreted_as_markup():
     assert "51~300명" in page and "1년~3년 … 5년~7년" in page and "<strong>보관</strong>" in page
     broken = models.create_report(user["id"], None, None, "s", "p", "{손상")["id"]
     assert alerts(v.get(f"/reports/{broken}")) and v.get("/reports").status_code == 200
+
+
+def test_wrongly_shaped_stored_values_do_not_break_the_screens():
+    """옛 버전이 저장한 결과·템플릿은 지금 형식과 다를 수 있다."""
+    fresh_db()
+    from core import models
+    user, v = with_key()
+    old = json.dumps({"summary": 1, "conclusion": "c", "applicable_laws": "없음", "precedents": "없음",
+                      "gray_areas": "없음", "similar_history": "1", "failed_searches": 5}, ensure_ascii=False)
+    rid = models.create_report(user["id"], None, '{"sector": "IT"}', "s", "p", old)["id"]
+    assert v.get(f"/reports/{rid}").status_code == 200
+    assert v.get(f"/reports/{rid}/pdf").content.startswith(b"%PDF")
+    assert v.get("/reports").status_code == 200
+    nulls = answer(applicable_laws=[{"law_name": "법", "article": None, "content": None}],
+                   precedents=[{"case_no": None, "summary": 3, "relevance": None}])
+    rid = models.create_report(user["id"], None, None, "s", "p", nulls)["id"]
+    assert "None" not in v.get(f"/reports/{rid}").text, "빈 값이 None으로 보임"
+    assert v.get(f"/reports/{rid}/pdf").content.startswith(b"%PDF")
+    tid = models.create_template(user["id"], "옛것", '{"sector": "IT", "size": {"enabled": true}}')["id"]
+    assert v.get("/advice").status_code == 200
+    assert v.get(f"/templates/{tid}/edit").status_code == 200
+    with advisor(lambda **kw: json.loads(answer())):
+        assert ask(v, template_id=str(tid)).status_code == 200
+        wait_job(user["id"])
 
 
 def test_cited_articles_show_the_stored_text():

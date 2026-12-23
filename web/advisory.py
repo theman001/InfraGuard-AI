@@ -49,16 +49,22 @@ def _load_dict(text: str | None) -> dict:
     return value if isinstance(value, dict) else {}
 
 
+def _items(items_json: str | None) -> dict:
+    """템플릿·snapshot의 {항목: {value, enabled}}. 모양이 다른 값은 버린다."""
+    return {key: item for key, item in _load_dict(items_json).items() if isinstance(item, dict)}
+
+
 def _tags(items_json: str | None) -> list[str]:
     """템플릿·snapshot에서 '사용'으로 둔 항목을 "이름: 값"으로."""
-    items = _load_dict(items_json)
+    items = _items(items_json)
     return [f"{label}: {item.get('value', '-')}" for key, label, _ in TEMPLATE_FIELDS
-            if isinstance(item := items.get(key), dict) and item.get("enabled", True)]
+            if (item := items.get(key)) and item.get("enabled", True)]
 
 
 def _values(items_json: str) -> dict:
     """프롬프트에 넣을 {항목: 값}."""
-    return {key: item["value"] for key, item in _load_dict(items_json).items() if item.get("enabled", True)}
+    return {key: item["value"] for key, item in _items(items_json).items()
+            if item.get("enabled", True) and "value" in item}
 
 
 def _build_prompt(env_context: str, query: str) -> str:
@@ -215,7 +221,7 @@ def new_template(request: Request, user=Depends(require_user)):
 @router.get("/templates/{template_id}/edit")
 def edit_template(template_id: int, request: Request, user=Depends(require_user)):
     found = _own_template(template_id, user)
-    return _template_view(request, template_id, found["template_name"], _load_dict(found["items"]))
+    return _template_view(request, template_id, found["template_name"], _items(found["items"]))
 
 
 @router.post("/templates")
@@ -272,7 +278,23 @@ def report_list(request: Request, user=Depends(require_user)):
 
 
 def _as_list(value, kind) -> list:
-    return [item for item in value if isinstance(item, kind)] if isinstance(value, list) else []
+    items = [item for item in value if isinstance(item, kind)] if isinstance(value, list) else []
+    if kind is dict:  # 법령·판례 항목의 칸은 모두 글자. 빈 값(null)은 없는 칸으로 둔다
+        items = [{key: str(v) for key, v in item.items() if v is not None} for item in items]
+    return items
+
+
+def _result(report: dict) -> dict:
+    """저장된 결과. 어긋난 형식을 여기서 맞춰, 화면과 PDF가 같은 값을 받는다. 손상됐으면 빈 dict."""
+    result = _load_dict(report["result"])
+    if not result:
+        return {}
+    for key, kind in (("applicable_laws", dict), ("precedents", dict), ("gray_areas", str),
+                      ("similar_history", int), ("failed_searches", str)):
+        result[key] = _as_list(result.get(key), kind)
+    for key in ("summary", "conclusion"):
+        result[key] = str(result.get(key) or "")
+    return result
 
 
 def _with_original(law: dict) -> dict:
@@ -287,9 +309,9 @@ def _with_original(law: dict) -> dict:
 @router.get("/reports/{report_id}")
 def report_page(report_id: int, request: Request, user=Depends(require_user)):
     report = _own_report(report_id, user)
-    result = _load_dict(report["result"])
+    result = _result(report)
     similar = []
-    for rid in dict.fromkeys(_as_list(result.get("similar_history"), int)):
+    for rid in dict.fromkeys(result.get("similar_history", [])):
         other = get_report_by_id(rid)
         if rid != report_id and other and other["user_id"] == user["id"]:
             similar.append(other)
@@ -297,10 +319,10 @@ def report_page(report_id: int, request: Request, user=Depends(require_user)):
     return render(
         request, "report.html", report=report, result=result, similar=similar, env=env, query=query,
         tags=_tags(report["template_snapshot"]),
-        laws=[_with_original(law) for law in _as_list(result.get("applicable_laws"), dict)],
-        precedents=_as_list(result.get("precedents"), dict),
-        gray=_as_list(result.get("gray_areas"), str),
-        failed=_as_list(result.get("failed_searches"), str),
+        laws=[_with_original(law) for law in result.get("applicable_laws", [])],
+        precedents=result.get("precedents", []),
+        gray=result.get("gray_areas", []),
+        failed=result.get("failed_searches", []),
         error="" if result else "보고서 데이터가 손상됐습니다.",
     )
 
@@ -309,7 +331,8 @@ def report_page(report_id: int, request: Request, user=Depends(require_user)):
 def report_pdf(report_id: int, user=Depends(require_user)):
     report = _own_report(report_id, user)
     name = quote(f"법률자문보고서_{(report['created_at'] or '')[:10]}.pdf")
-    return Response(generate_report_pdf(report, _load_dict(report["result"])), media_type="application/pdf",
+    pdf = generate_report_pdf(report, _result(report), context=_tags(report["template_snapshot"]))
+    return Response(pdf, media_type="application/pdf",
                     headers={"Content-Disposition": f"attachment; filename*=UTF-8''{name}"})
 
 

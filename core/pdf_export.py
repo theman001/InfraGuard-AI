@@ -7,6 +7,7 @@ ReportLab Platypus 직접 사용 (한글 폰트 완전 제어).
 """
 
 import io
+import logging
 from pathlib import Path
 
 from reportlab.lib import colors
@@ -45,6 +46,18 @@ _FONT_CANDIDATES = [
 
 _FONT_NAME  = "KoreanFont"
 _REGISTERED = False
+logger = logging.getLogger(__name__)
+
+
+def _register_family(regular: str) -> None:
+    """regular 글꼴과 같은 폴더의 굵은 글꼴을 함께 등록한다. 없으면 <b>도 보통 글씨."""
+    bold = next((path for path in (regular.replace("Gothic.ttf", "GothicBold.ttf"),
+                                   regular.replace("malgun.ttf", "malgunbd.ttf"))
+                 if path != regular and Path(path).exists()), regular)
+    pdfmetrics.registerFont(TTFont(_FONT_NAME, regular))
+    pdfmetrics.registerFont(TTFont(f"{_FONT_NAME}-Bold", bold))
+    pdfmetrics.registerFontFamily(_FONT_NAME, normal=_FONT_NAME, bold=f"{_FONT_NAME}-Bold",
+                                  italic=_FONT_NAME, boldItalic=f"{_FONT_NAME}-Bold")
 
 
 def _register() -> None:
@@ -65,13 +78,14 @@ def _register() -> None:
         if not Path(path).exists():
             continue
         try:
-            pdfmetrics.registerFont(TTFont(_FONT_NAME, path))
+            _register_family(path)
             _REGISTERED = True
             return
         except Exception:
             continue
 
     # fallback: Helvetica (한글 깨짐이지만 예외 없이 동작)
+    logger.warning("한글 글꼴을 찾지 못해 PDF의 한글이 깨집니다 (apt: fonts-nanum)")
     _FONT_NAME = "Helvetica"
     _REGISTERED = True
 
@@ -182,17 +196,44 @@ def _md_paragraphs(text, style) -> list:
     )
     elems = []
     for block in _re.split(r"\n{2,}", text.strip()):
-        lines = block.strip().split("\n")
-        for line in lines:
-            stripped = line.strip()
-            if not stripped:
+        lines = [line.strip() for line in block.split("\n") if line.strip()]
+        while lines:
+            if table := _table(lines, style):
+                elems += [table, Spacer(1, 4)]
                 continue
+            stripped = lines.pop(0)
             if _re.match(r"^[-*•]\s+", stripped):
                 content = _re.sub(r"^[-*•]\s+", "", stripped)
                 elems.append(_para(content, bullet_style, "• "))
             else:
                 elems.append(_para(stripped, style))
     return elems or [Paragraph("", style)]
+
+
+_DIVIDER = _re.compile(r"\|?(\s*:?-+:?\s*\|)+(\s*:?-+:?\s*)?")
+
+
+def _table(lines: list[str], style) -> Table | None:
+    """
+    lines 앞부분이 마크다운 표(둘째 줄이 |---| 구분 줄)면 표를 만들고 그 줄들을 lines에서 뺀다.
+    칸이 8개를 넘으면 폭이 모자라므로 글자 그대로 둔다.
+    """
+    if len(lines) < 2 or not lines[0].startswith("|") or not _DIVIDER.fullmatch(lines[1]):
+        return None
+    end = next((i for i, line in enumerate(lines) if not line.startswith("|")), len(lines))
+    rows = [[cell.strip() for cell in line.strip("|").split("|")] for i, line in enumerate(lines[:end]) if i != 1]
+    width = max(map(len, rows))
+    if width > 8:
+        return None
+    del lines[:end]
+    table = Table([[_para(cell, style) for cell in row + [""] * (width - len(row))] for row in rows],
+                  colWidths=[155 * mm / width] * width, repeatRows=1)
+    table.setStyle(TableStyle([
+        ("GRID",       (0, 0), (-1, -1), 0.5, colors.HexColor("#dde3ed")),
+        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#eef3fa")),
+        ("VALIGN",     (0, 0), (-1, -1), "TOP"),
+    ]))
+    return table
 
 
 _CARD_INDENT = 9  # 카드 leftPadding과 동일 (포인트)
@@ -270,13 +311,14 @@ def _summary_card(text: str, s: dict) -> list:
 # 공개 API
 # ─────────────────────────────────────────────────────────────────────────────
 
-def generate_report_pdf(report: dict, result: dict) -> bytes:
+def generate_report_pdf(report: dict, result: dict, context: list[str] | None = None) -> bytes:
     """
     보고서 dict + 결과 dict → PDF bytes.
 
     Args:
         report: DB에서 조회한 report row (dict)
         result: json.loads(report["result"]) 결과
+        context: 자문 당시의 회사 컨텍스트 ["항목: 값", ...]
 
     Returns:
         PDF 바이트
@@ -311,6 +353,10 @@ def generate_report_pdf(report: dict, result: dict) -> bytes:
     if failed := result.get("failed_searches"):
         story.append(Paragraph(f"※ {_safe('·'.join(failed))} 검색에 실패한 적이 있어 "
                                "결과에 빠진 내용이 있을 수 있습니다.", s["small"]))
+
+    if context:
+        story.append(Paragraph("회사 컨텍스트", s["h2"]))
+        story.append(Paragraph(_safe(" · ".join(context)), s["small"]))
 
     # ── 1. 적용 법령 ─────────────────────────────────────────────────────────
     story.append(Paragraph("1. 적용 법령", s["h2"]))
