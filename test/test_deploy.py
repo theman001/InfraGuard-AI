@@ -244,6 +244,16 @@ def test_image_installs_a_pinned_cpu_only_set():
     assert re.search(r"^\s+curl \\$", docker, re.M), "compose에서 curl로 healthcheck하는 배포가 있다"
 
 
+def test_law_search_uses_the_public_server_unless_overridden():
+    # 이미지 기본값이어야 compose를 따로 관리하는 배포(OMV)에도 적용되고, .env로 바꿀 수 있다
+    assert re.search(r"^ENV MCP_URL=https://mcp\.gomdori\.app/law$", read("Dockerfile"), re.M)
+    services = compose()["services"]
+    assert not [e for e in services["infra-guard"]["environment"] if e.startswith("MCP_URL")], \
+        "compose 값이 .env보다 우선해 덮어쓴다"
+    assert "korean-law-mcp" not in services["infra-guard"].get("depends_on", [])
+    assert services["korean-law-mcp"]["profiles"] == ["local-mcp"], "로컬 MCP 서버가 선택 구성이 아님"
+
+
 def test_web_port_can_be_bound_and_put_behind_tls():
     services = compose()["services"]
     assert services["infra-guard"]["ports"][0] == "${WEB_BIND:-0.0.0.0}:8501:8501"

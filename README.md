@@ -126,7 +126,7 @@ docker compose up -d
 - `.env`에 `ENCRYPTION_KEY`가 없으면 시작하지 않습니다. 월간 자동 수집에는 `LAW_OC_ID`가 필요합니다. 관리자의 '내 계정' 키는 화면에서 직접 수집할 때만 씁니다.
 - **법령 수집** → **다시 만들기**를 한 번 실행하세요. 법령 목록이 [기본값](data/laws_registry.json)으로 되돌아가고 전부 새로 받습니다(관리 화면에서 추가·수정한 법령은 사라집니다). 직접 관리한 목록을 지키려면 **강제 재수집**을 실행하세요(조문 줄바꿈이 반영됩니다).
 - 화면이 Streamlit에서 새 웹 화면으로 바뀌었습니다. 다시 로그인해야 할 수 있고, 주소·포트·볼륨·`.env`는 그대로입니다.
-- 판례 검색에 `korean-law-mcp` 서비스와 `MCP_URL`이 필요합니다. compose를 따로 관리한다면 [docker-compose.yml](docker-compose.yml)을 참고해 추가하세요.
+- 판례 검색은 공개 [법령 MCP](https://pubax.org/law/) 서버를 씁니다. 검색어와 법령 API 키(개인 키, 없으면 `LAW_OC_ID`)가 그 서버를 거칩니다. compose를 따로 관리하면서 `MCP_URL=http://korean-law-mcp:3000/mcp`를 넣어 두었다면 그 줄과 `depends_on`, `korean-law-mcp` 서비스를 지우세요. 직접 운영하려면 [docker-compose.yml](docker-compose.yml)의 `local-mcp` 구성을 참고하세요.
 - git URL로 빌드하면(OMV 등) `up`만으로는 다시 빌드하지 않습니다. `docker compose build --pull`(OMV의 **Pull and Build**) 뒤에 `up`을 실행하세요.
 - `/policy` 요청에는 `X-API-Key` 헤더가 필요합니다(n8n 설정 확인).
 - 컨테이너는 `./db` 폴더 소유자의 권한으로 실행됩니다. 소유자가 root면 UID 10001로 바꿉니다.
