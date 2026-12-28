@@ -15,12 +15,13 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import TestCase
+from xml.etree import ElementTree
 
 from test_critical import (  # noqa: I001 — 먼저 import해야 환경이 설정된다
     TMP, alerts, field, fresh_db, run_tests, tool_executor,
 )
 from test_rag import chunk, cs, fresh
-from test_security import signed_in
+from test_security import new_visitor, signed_in
 
 from core.advisor import claude_client as cc
 
@@ -290,6 +291,39 @@ def test_pdf_warning_box_holds_every_item_under_one_heading():
     assert len(boxed) == 1 and all(x in boxed[0] for x in ("첫째 사유", "둘째 사유", "전문가")), boxed
     long = json.loads(answer(gray_areas=["아주 긴 사유 " * 300] * 10))  # 여러 쪽에 걸친다
     assert pdf_export.generate_report_pdf({"created_at": "2026-01-01"}, long).startswith(b"%PDF")
+
+
+def test_pdf_section_heading_stays_with_its_text():
+    # 회색지대 제목만 앞 쪽 바닥에 남고 상자는 다음 쪽으로 넘어갔다
+    from core import pdf_export
+    real, drawn = pdf_export.SimpleDocTemplate, []
+
+    class Recording(real):
+        def afterFlowable(self, flowable):
+            if hasattr(flowable, "getPlainText"):
+                drawn.append((self.page, flowable.getPlainText()))
+
+    pdf_export.SimpleDocTemplate = Recording
+    try:
+        for filler in range(60):  # 제목이 쪽 바닥에 걸리는 길이를 훑는다
+            drawn.clear()
+            result = answer(conclusion="\n".join(["줄"] * filler), gray_areas=["사유 " * 40] * 8)
+            pdf_export.generate_report_pdf({"created_at": "2026-01-01"}, json.loads(result))
+            at = next(i for i, (_, text) in enumerate(drawn) if "불확실 영역" in text)
+            assert drawn[at][0] == drawn[at + 1][0], f"결론 {filler}줄: 제목 {drawn[at][0]}쪽, 내용 {drawn[at + 1][0]}쪽"
+    finally:
+        pdf_export.SimpleDocTemplate = real
+
+
+def test_pages_have_a_tab_icon():
+    # 리뉴얼 때 빈 아이콘(data:,)이 되어 탭 아이콘이 사라졌다
+    fresh_db()
+    visitor = new_visitor()
+    href = re.search(r'<link rel="icon" href="([^"]*)"', visitor.get("/login").text).group(1)
+    assert href.startswith("/static/"), f"아이콘 파일이 없음: {href!r}"
+    icon = visitor.get(href)
+    assert icon.status_code == 200 and "svg" in icon.headers["content-type"], (icon.status_code, icon.headers)
+    assert "⚖" in ElementTree.fromstring(icon.content).findtext("{http://www.w3.org/2000/svg}text")
 
 
 def test_pdf_bold_uses_the_bold_font_file():
