@@ -6,6 +6,8 @@ Claude tool_use 루프에서 호출되는 진입점.
   rag_search                → execute_rag_tool()    (ChromaDB)
   search_decisions          → execute_mcp_tool()    (korean-law MCP)
   get_decision_text         → execute_mcp_tool()    (korean-law MCP)
+  search_admin_rule         → execute_mcp_tool()    (korean-law MCP, 고시 등 행정규칙)
+  get_admin_rule            → execute_mcp_tool()    (korean-law MCP, 고시 등 행정규칙)
 
 MCP_URL이 있으면 그 HTTP 서버(컨테이너 기본값은 공개 서버)를, 없으면 로컬 stdio subprocess를 사용한다.
 """
@@ -78,6 +80,9 @@ _MCP_ENV["LAW_OC"] = os.environ.get("LAW_OC_ID", "")
 _MCP_TIMEOUT = 30
 _MCP_INIT_TIMEOUT = 20
 
+# MCP 서버로 넘기는 도구 (이름이 서버의 도구 이름과 같다)
+_MCP_TOOLS = ("search_decisions", "get_decision_text", "search_admin_rule", "get_admin_rule")
+
 
 # ─────────────────────────────────────────────────────────────────────────────
 # 진입점
@@ -87,7 +92,7 @@ def execute_tool(tool_name: str, tool_input: dict, law_api_key: str = "") -> str
     """Claude tool_use에서 호출. tool_name에 따라 RAG 또는 MCP로 분기."""
     if tool_name == "rag_search":
         return execute_rag_tool(tool_input)
-    elif tool_name in ("search_decisions", "get_decision_text"):
+    elif tool_name in _MCP_TOOLS:
         return execute_mcp_tool(tool_name, tool_input, law_api_key=law_api_key)
     else:
         return f"[ERROR] 알 수 없는 tool: {tool_name}"
@@ -332,7 +337,9 @@ def _run_mcp_session(
 def _extract_mcp_content(result: Any) -> str:
     """MCP tools/call 결과에서 텍스트 추출. 도구가 실패를 알리면 [ERROR]를 붙인다."""
     if isinstance(result, dict) and result.get("isError"):
-        return f"[ERROR] {_extract_mcp_content({**result, 'isError': False})}"
+        text = _extract_mcp_content({**result, "isError": False})
+        # korean-law-mcp는 검색 0건도 isError로 알린다. 실패가 아니라 "결과 없음"이다
+        return text if text.startswith("[NOT_FOUND]") else f"[ERROR] {text}"
     if isinstance(result, dict):
         content = result.get("content", [])
         if isinstance(content, list):

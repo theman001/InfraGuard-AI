@@ -291,6 +291,57 @@ def test_stdio_tool_failure_is_also_marked():
     assert out.startswith("[ERROR]"), "stdio 경로의 도구 실패가 정상 결과로 처리됨"
 
 
+def test_an_empty_search_is_not_a_failure():
+    # 공개 서버는 0건도 isError로 돌려준다. 실패로 세면 보고서에 거짓 경고가 뜬다
+    empty = {"content": [{"type": "text", "text": "[NOT_FOUND] '검색어' 판례 검색 결과가 없습니다."}], "isError": True}
+    out = tool_executor._extract_mcp_content(empty)
+    assert out.startswith("[NOT_FOUND]"), out
+
+
+def test_admin_rules_can_be_looked_up_in_full():
+    from core.advisor import claude_client as cc
+    from core.advisor.tool_definitions import ALL_TOOL_DEFINITIONS
+    names = {tool["name"] for tool in ALL_TOOL_DEFINITIONS}
+    assert {"search_admin_rule", "get_admin_rule"} <= names, names
+    ns = types.SimpleNamespace
+    final = json.dumps({key: [] for key in cc._REQUIRED_KEYS})
+    calls = [ns(type="tool_use", name="get_admin_rule", input={"id": "1"}, id="a"),
+             ns(type="tool_use", name="search_admin_rule", input={"query": "boom"}, id="b")]
+    replies = iter([ns(stop_reason="tool_use", usage=None, content=calls),
+                    ns(stop_reason="end_turn", usage=None, content=[ns(type="text", text=final)])])
+    sent, asked = [], []
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            self.messages = self.beta = self
+
+        def create(self, **kwargs):
+            sent.append(list(kwargs["messages"]))
+            return next(replies)
+
+    def fake_mcp(name, args, key):
+        asked.append(name)
+        return "[ERROR] down" if args.get("query") == "boom" else "제1조 " + "가" * 12_000 + " 끝"
+
+    real = cc.anthropic.Anthropic, tool_executor._call_mcp_http, tool_executor._MCP_URL
+    cc.anthropic.Anthropic, tool_executor._call_mcp_http = FakeClient, fake_mcp
+    tool_executor._MCP_URL = "http://mcp.invalid"
+    try:
+        result = cc.generate_advisory(None, "", "q", [], claude_api_key="k")
+    finally:
+        cc.anthropic.Anthropic, tool_executor._call_mcp_http, tool_executor._MCP_URL = real
+    assert asked == ["get_admin_rule", "search_admin_rule"], asked
+    text = sent[1][-1]["content"][0]["content"]
+    assert text.endswith("끝"), "고시 본문이 잘림 (접속기록 조항이 6000자 뒤에 있음)"
+    assert result["failed_searches"] == ["고시"], result["failed_searches"]
+
+
+def test_prompts_carry_no_internal_case_numbers():
+    # 모델이 분류 번호를 옮겨 보고서에 "(Case 5)"가 찍혔다
+    from core.advisor.prompt_builder import load_prompt
+    assert not re.search(r"Case\s*\d", load_prompt("system_prompt.md"))
+
+
 # ── A3: 두 프로세스의 벡터 DB 공유 ────────────────────────────────────────────
 
 def _chunk(name: str):

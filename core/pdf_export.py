@@ -268,26 +268,22 @@ def _card(title: str, body_lines: list[str], s: dict) -> list:
 
 
 def _warn_card(lines: list[str], s: dict) -> list:
-    """회색지대 경고 — Paragraph 직접 추가."""
-    elems = []
-    header_tbl = Table(
-        [[Paragraph("⚠  불확실 영역 (회색지대)", s["card_title"])]],
-        colWidths=[155 * mm],
+    """회색지대 경고 — 노란 상자 하나. 제목은 구역 제목(4.)이 맡는다."""
+    inset = 9.5 * mm - 6 + _CARD_INDENT  # 가운데 놓인 155mm 카드와 가장자리를 맞춘다 (6 = 프레임 여백)
+    box = ParagraphStyle(
+        "warn_box", parent=s["warn_body"], leftIndent=inset, rightIndent=inset,
+        backColor=colors.HexColor("#fff8e1"), borderColor=colors.HexColor("#f0c040"),
+        borderWidth=0.8, borderPadding=_CARD_INDENT, spaceBefore=12, spaceAfter=18,
     )
-    header_tbl.setStyle(TableStyle([
-        ("BOX",        (0, 0), (-1, -1), 0.8, colors.HexColor("#f0c040")),
-        ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#fff8e1")),
-        ("TOPPADDING",    (0, 0), (-1, -1), 6),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
-        ("LEFTPADDING",   (0, 0), (-1, -1), 9),
-        ("RIGHTPADDING",  (0, 0), (-1, -1), 9),
-    ]))
-    elems.append(header_tbl)
-    for line in lines:
-        elems.append(_para(line, s["warn_body"], "• "))
-    elems.append(Paragraph("위 사유로 인해 외부 법률 전문가 자문을 권고합니다.", s["warn_body"]))
-    elems.append(Spacer(1, 6))
-    return elems
+    # 표가 아니라 단락 하나라서, 길면 다음 쪽으로 이어진다
+    def paragraph(markup) -> Paragraph:
+        items = ["• " + markup(line) for line in lines]
+        return Paragraph("<br/>".join(items + ["위 사유로 인해 외부 법률 전문가 자문을 권고합니다."]), box)
+
+    try:
+        return [paragraph(_md)]
+    except ValueError:  # 태그가 어긋난 마크다운은 글자 그대로
+        return [paragraph(_safe)]
 
 
 def _summary_card(text: str, s: dict) -> list:

@@ -1,0 +1,22 @@
+{
+  "name": "get_admin_rule",
+  "description": "행정규칙(고시 등)의 본문을 조회합니다. search_admin_rule 결과의 행정규칙일련번호를 id로 씁니다. 결과가 '(이하 생략)'으로 잘리면 jo나 keyword로 필요한 조문만 다시 조회하세요.",
+  "input_schema": {
+    "type": "object",
+    "properties": {
+      "id": {
+        "type": "string",
+        "description": "행정규칙일련번호 (13자리)"
+      },
+      "jo": {
+        "type": "string",
+        "description": "조문 하나만 볼 때 (예: '제8조')"
+      },
+      "keyword": {
+        "type": "string",
+        "description": "이 말이 들어 있는 조문만 볼 때"
+      }
+    },
+    "required": ["id"]
+  }
+}
