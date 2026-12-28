@@ -114,7 +114,7 @@ def _styles() -> dict:
         "h2": ParagraphStyle(
             "h2", fontName=f, fontSize=12, leading=18,
             textColor=colors.HexColor("#1a3c6e"),
-            spaceBefore=14, spaceAfter=6,
+            spaceBefore=14, spaceAfter=6, keepWithNext=1,  # 제목만 쪽 바닥에 남지 않게
         ),
         "card_title": ParagraphStyle(
             "card_title", fontName=f, fontSize=10.5, leading=15,
