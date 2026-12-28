@@ -22,11 +22,6 @@ services:
       # DB / ChromaDB 경로 — 볼륨 마운트 경로와 일치시킴
       - DB_PATH=/app/db/app.db
       - CHROMA_PATH=/app/data/chroma_db
-      # 판례 검색 (아래 korean-law-mcp 서비스)
-      - MCP_URL=http://korean-law-mcp:3000/mcp
-
-    depends_on:
-      - korean-law-mcp
 
     # ── 퍼시스턴트 볼륨 ───────────────────────────────────────────────────────
     # NAS 등 외부 경로로 변경하려면 왼쪽 경로를 수정하세요
@@ -45,7 +40,9 @@ services:
       retries: 3
       start_period: 60s
 
-  # ── 판례·법령 MCP 서버 ──────────────────────────────────────────────────────
+  # ── 판례·법령 MCP 서버 (선택) ───────────────────────────────────────────────
+  # 기본은 공개 서버(Dockerfile의 MCP_URL)를 쓴다. 직접 운영하려면 .env에
+  # MCP_URL=http://korean-law-mcp:3000/mcp 를 넣고 docker compose --profile local-mcp up -d
   # ports를 열지 않는다: compose 내부 네트워크에서만 접근하므로 토큰 없이 둔다.
   # 법령 API 키는 요청마다 헤더로 전달되며, .env(Claude 키·암호화 키)는 넘기지 않는다.
   korean-law-mcp:
@@ -53,6 +50,7 @@ services:
       context: .
       dockerfile: Dockerfile.mcp
     container_name: korean-law-mcp
+    profiles: ["local-mcp"]
     restart: unless-stopped
     environment:
       - MCP_HTTP_HOST=0.0.0.0

@@ -7,7 +7,7 @@ Claude tool_use 루프에서 호출되는 진입점.
   search_decisions          → execute_mcp_tool()    (korean-law MCP)
   get_decision_text         → execute_mcp_tool()    (korean-law MCP)
 
-MCP_URL이 있으면 별도 컨테이너의 HTTP 서버를, 없으면 로컬 stdio subprocess를 사용한다.
+MCP_URL이 있으면 그 HTTP 서버(컨테이너 기본값은 공개 서버)를, 없으면 로컬 stdio subprocess를 사용한다.
 """
 
 import json

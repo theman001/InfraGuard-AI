@@ -14,7 +14,7 @@ FastAPI 서버 렌더링 화면을 가진 한국 법률 자문 RAG 서비스. Ro
 - 임베딩: snunlp/KR-SBERT-V40K-klueNLI-augSTS (sentence-transformers, 로컬)
 - LLM: Anthropic Claude API
 - DB: SQLite
-- 법령/판례 MCP: korean-law-mcp (별도 컨테이너, 포트 3000)
+- 법령/판례 MCP: korean-law-mcp 공개 서버 `https://mcp.gomdori.app/law` (안내: https://pubax.org/law/, `MCP_URL`로 교체 가능)
 
 **주요 디렉토리**
 ```

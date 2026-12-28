@@ -40,7 +40,7 @@ jobs:
         run: |
           key=$(python3 -c 'import base64, os; print(base64.urlsafe_b64encode(os.urandom(32)).decode())')
           printf 'ENCRYPTION_KEY=%s\nPOLICY_API_KEY=ci-only-key\nADMIN_SETUP_TOKEN=ci-only-token\n' "$key" > .env
-          docker compose up -d --build --wait --wait-timeout 600
+          docker compose --profile local-mcp up -d --build --wait --wait-timeout 600
       - name: Check the running stack
         run: |
           uid=$(docker compose exec -T infra-guard python -c "print(next(l for l in open('/proc/1/status') if l.startswith('Uid:')).split()[1])")
