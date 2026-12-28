@@ -72,7 +72,7 @@ ENV PYTHONDONTWRITEBYTECODE=1
 ENV CHROMA_HOST=127.0.0.1
 ENV CHROMA_PORT=8000
 
-# 판례 검색: 공개 korean-law-mcp 서버(https://pubax.org/law/). 검색어와 법령 API 키가 그 서버를 거친다.
+# 판례·고시 검색: 공개 korean-law-mcp 서버(https://pubax.org/law/). 검색어와 법령 API 키가 그 서버를 거친다.
 # 직접 운영하려면 .env의 MCP_URL로 바꾼다.
 ENV MCP_URL=https://mcp.gomdori.app/law
 

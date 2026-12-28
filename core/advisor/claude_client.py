@@ -3,7 +3,7 @@ core/advisor/claude_client.py — Claude API tool_use 루프 + 응답 JSON 파�
 
 흐름:
   1. build_user_prompt()로 User Prompt 구성
-  2. Claude API 호출 (tool_use 루프, MAX_ITERATIONS=10)
+  2. Claude API 호출 (tool_use 루프)
      - stop_reason == "tool_use": execute_tool() 실행 후 결과 추가
      - stop_reason == "end_turn": 루프 종료
   3. 최종 텍스트 블록에서 JSON 파싱
@@ -34,7 +34,7 @@ EFFORT = "medium"    # low·medium·high·xhigh·max. 답이 얕으면 올린다
 MAX_TOKENS = 16000   # thinking도 이 한도를 함께 쓴다
 # 안전 분류기가 거절하면 API가 같은 호출 안에서 대체 모델로 다시 처리한다
 _FALLBACK_BETA = "server-side-fallback-2026-07-01"
-MAX_ITERATIONS = 10
+MAX_ITERATIONS = 14  # 넘으면 자문 전체가 실패한다. 고시 조회까지 하면 10번으로는 모자랄 수 있다
 
 # 토큰·재시도 한도
 _HISTORY_LIMIT = 20        # 히스토리 최대 전달 건수 (토큰 절감)
@@ -46,8 +46,14 @@ _REQUIRED_KEYS = {"summary", "applicable_laws", "precedents", "conclusion",
                   "gray_areas", "similar_history"}
 _LIST_ITEMS = {"applicable_laws": dict, "precedents": dict, "gray_areas": str, "similar_history": int}
 
-_SEARCH_KIND = {"rag_search": "법령", "search_decisions": "판례", "get_decision_text": "판례"}
-_STEP = {"rag_search": "법령 검색", "search_decisions": "판례 검색", "get_decision_text": "판례 원문 확인"}
+_SEARCH_KIND = {"rag_search": "법령", "search_decisions": "판례", "get_decision_text": "판례",
+                "search_admin_rule": "고시", "get_admin_rule": "고시"}
+_STEP = {"rag_search": "법령 검색", "search_decisions": "판례 검색", "get_decision_text": "판례 원문 확인",
+         "search_admin_rule": "고시 검색", "get_admin_rule": "고시 원문 확인"}
+# 도구 결과 길이 한도(글자). 고시는 한 건이 1만 자를 넘고 필요한 조문이 뒤에 있다
+# ponytail: 이보다 긴 고시는 잘린다. 그때는 Claude가 jo·keyword로 조문만 다시 조회한다
+_RESULT_LIMIT = 6000
+_RESULT_LIMITS = {"get_admin_rule": 20000}
 
 
 def generate_advisory(
@@ -76,7 +82,7 @@ def generate_advisory(
     Returns:
         자문 결과 dict
         {summary, applicable_laws, precedents, conclusion, gray_areas, similar_history,
-         failed_searches: 실패한 검색 종류 ("법령"·"판례")}
+         failed_searches: 실패한 검색 종류 ("법령"·"판례"·"고시")}
 
     Raises:
         RuntimeError: Claude API 호출 실패 또는 JSON 파싱 최종 실패
@@ -155,8 +161,9 @@ def generate_advisory(
                         step(f"{_STEP.get(block.name, block.name)}{': ' + query if query else ''}")
                         result_text = execute_tool(block.name, block.input, law_api_key=_law_key)
                         # tool 결과도 길이 제한 (판례 원문 등이 너무 길면 토큰 급증)
-                        if len(result_text) > 6000:
-                            result_text = result_text[:6000] + "\n...(이하 생략)"
+                        limit = _RESULT_LIMITS.get(block.name, _RESULT_LIMIT)
+                        if len(result_text) > limit:
+                            result_text = result_text[:limit] + "\n...(이하 생략)"
                         logger.debug("tool 결과 길이: %d chars", len(result_text))
                         if result_text.startswith("[ERROR]"):
                             failed_searches.add(_SEARCH_KIND.get(block.name, block.name))

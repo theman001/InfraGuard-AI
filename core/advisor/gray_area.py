@@ -1,7 +1,7 @@
 """
 core/advisor/gray_area.py — 회색지대 판단 결과 파싱 헬퍼
 
-System Prompt의 Case 4~8 처리 결과를 UI에서 사용하기 편하게 가공.
+System Prompt의 회색지대 처리 결과를 UI에서 사용하기 편하게 가공.
 """
 
 

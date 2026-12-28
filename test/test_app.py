@@ -273,6 +273,23 @@ def test_pdf_has_the_company_context_and_real_tables():
     assert any("| GET /a 200" in t for t in texts), "표가 아닌 '|' 줄은 그대로 둔다"
 
 
+def test_pdf_warning_box_holds_every_item_under_one_heading():
+    from core import pdf_export
+    story, real = [], pdf_export.SimpleDocTemplate.build
+    pdf_export.SimpleDocTemplate.build = lambda self, flowables, *a, **k: story.extend(flowables)
+    try:
+        pdf_export.generate_report_pdf({"created_at": "2026-01-01"},
+                                       json.loads(answer(gray_areas=["첫째 사유", "둘째 사유"])))
+    finally:
+        pdf_export.SimpleDocTemplate.build = real
+    texts, _ = pdf_texts(story)
+    assert sum("불확실 영역" in t for t in texts) == 1, "제목이 두 번 나옴"
+    boxed = [f.getPlainText() for f in story if getattr(getattr(f, "style", None), "backColor", None)]
+    assert len(boxed) == 1 and all(x in boxed[0] for x in ("첫째 사유", "둘째 사유", "전문가")), boxed
+    long = json.loads(answer(gray_areas=["아주 긴 사유 " * 300] * 10))  # 여러 쪽에 걸친다
+    assert pdf_export.generate_report_pdf({"created_at": "2026-01-01"}, long).startswith(b"%PDF")
+
+
 def test_pdf_bold_uses_the_bold_font_file():
     import shutil
     import reportlab
