@@ -12,7 +12,9 @@ import threading
 import time
 import types
 from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest import TestCase
 
 from test_critical import (  # noqa: I001 — 먼저 import해야 환경이 설정된다
     TMP, alerts, field, fresh_db, run_tests, tool_executor,
@@ -339,6 +341,35 @@ def test_every_template_field_has_a_korean_label():
     prompt = build_user_prompt({k: "값" for k in keys}, "", "q", [], "OFF")
     raw = [k for k in keys if f"{k}:" in prompt]
     assert not raw, f"영문 키가 그대로 전달됨: {raw}"
+
+
+# ── 오늘 날짜·실패 로그 ───────────────────────────────────────────────────────
+
+def test_the_request_tells_claude_todays_date():
+    # 날짜를 모르면 이미 시행 중인 개정 조문을 시행 전처럼 쓴다
+    from core.advisor.prompt_builder import load_prompt
+    kst = timezone(timedelta(hours=9))
+    before = datetime.now(kst)
+    _, requests, _ = advise([said(answer())])
+    after = datetime.now(kst)
+    prompt = requests[0]["messages"][0]["content"]
+    assert any(f"[오늘 날짜]\n{day:%Y-%m-%d}" in prompt for day in (before, after)), prompt[:80]
+    assert "[오늘 날짜]" in load_prompt("system_prompt.md")
+
+
+def test_failed_and_cut_tool_results_are_logged():
+    # 보고서의 경고만으로는 어떤 호출이 실패했는지 알 수 없었다
+    calls = ns(stop_reason="tool_use", usage=None, content=[
+        ns(type="tool_use", name="get_decision_text", input={"domain": "precedent", "id": "2015다1"}, id="a"),
+        ns(type="tool_use", name="rag_search", input={"query": "비밀 질문"}, id="b")])
+    results = {"get_decision_text": "[ERROR] 원문 없음\n키 test-oc", "rag_search": "가" * 7000}
+    with TestCase().assertLogs(cc.__name__, "WARNING") as logs:
+        advise([calls, said(answer())], tool=lambda name, *a, **k: results[name])
+    text = "\n".join(logs.output)
+    assert all(part in text for part in ("get_decision_text", "2015다1", "원문 없음")), text
+    assert "rag_search" in text and "7000" in text, "잘린 결과가 로그에 없음"
+    assert "test-oc" not in text, "법령 API 키가 로그에 남음"
+    assert "비밀 질문" not in text, "검색어가 로그에 남음"
 
 
 # ── O2: 호출 비용 ─────────────────────────────────────────────────────────────
