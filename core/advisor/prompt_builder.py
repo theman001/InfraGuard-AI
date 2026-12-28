@@ -2,14 +2,17 @@
 core/advisor/prompt_builder.py — System/User Prompt 구성
 
 SYSTEM_PROMPT: prompts/system_prompt.md 파일에서 로드
-build_user_prompt(): 템플릿 + 현재 상황 + 자문 요청 + 히스토리 조합
+build_user_prompt(): 오늘 날짜 + 템플릿 + 현재 상황 + 자문 요청 + 히스토리 조합
 """
 
 import json
 import logging
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
+
+_KST = timezone(timedelta(hours=9))  # 서머타임이 없어 고정 오프셋으로 충분하다
 
 # ─────────────────────────────────────────────────────────────────────────────
 # 프롬프트 파일 로더
@@ -129,7 +132,8 @@ def build_user_prompt(
     Returns:
         완성된 User Prompt 문자열
     """
-    parts: list[str] = []
+    # 날짜를 모르면 모델이 이미 시행 중인 개정 조문을 시행 전처럼 쓴다
+    parts: list[str] = [f"[오늘 날짜]\n{datetime.now(_KST):%Y-%m-%d}"]
 
     # ── 회사 컨텍스트 (템플릿) ────────────────────────────────────────────────
     if template:

@@ -162,10 +162,16 @@ def generate_advisory(
                         result_text = execute_tool(block.name, block.input, law_api_key=_law_key)
                         # tool 결과도 길이 제한 (판례 원문 등이 너무 길면 토큰 급증)
                         limit = _RESULT_LIMITS.get(block.name, _RESULT_LIMIT)
+                        # 컨테이너 로그로 원인을 찾는다. 검색어(query)는 질문 내용이라 남기지 않는다
+                        asked = {k: v for k, v in (block.input or {}).items() if k != "query"}
                         if len(result_text) > limit:
+                            logger.warning("도구 결과 잘림: %s %s %d자 중 %d자만 전달",
+                                           block.name, asked, len(result_text), limit)
                             result_text = result_text[:limit] + "\n...(이하 생략)"
                         logger.debug("tool 결과 길이: %d chars", len(result_text))
                         if result_text.startswith("[ERROR]"):
+                            shown = result_text.replace(_law_key, "***") if _law_key else result_text
+                            logger.warning("도구 실패: %s %s %s", block.name, asked, " ".join(shown[:200].split()))
                             failed_searches.add(_SEARCH_KIND.get(block.name, block.name))
                         tool_results.append({
                             "type": "tool_result",
